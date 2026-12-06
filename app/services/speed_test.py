@@ -101,6 +101,7 @@ class SpeedTestService:
     def __init__(self, progress_callback: ProgressCallback | None = None):
         self.progress_callback = progress_callback or (lambda stage, msg: None)
         self._cancelled = False
+        self._st = None
 
     def cancel(self) -> None:
         self._cancelled = True
@@ -114,6 +115,8 @@ class SpeedTestService:
 
     def run(self) -> SpeedTestResult:
         """Run the complete speed test and return a result object."""
+        self._cancelled = False
+        self._st = None
         result = SpeedTestResult(status="running", timestamp=_now_iso())
         result.timestamp_utc = result.timestamp
 
@@ -240,13 +243,37 @@ class SpeedTestService:
         return result
 
     # -- internals -- #
+    @staticmethod
+    def _strip_port(host: str | None) -> str | None:
+        if not host:
+            return None
+        host = host.strip()
+        if host.startswith("["):
+            end = host.find("]")
+            if end != -1:
+                return host[1:end]
+        if host.count(":") == 1:
+            return host.split(":", 1)[0]
+        return host
+
+    def _new_speedtest_client(self):
+        from speedtest import Speedtest
+
+        try:
+            return Speedtest(timeout=SPEEDTEST_TIMEOUT, secure=True)
+        except Exception as exc:
+            logger.debug(
+                "Secure Speedtest init failed (%s); retrying without secure=True",
+                exc,
+            )
+            return Speedtest(timeout=SPEEDTEST_TIMEOUT)
+
     def _select_server(self) -> ServerInfo | None:
         try:
-            from speedtest import Speedtest
-
-            st = Speedtest(timeout=SPEEDTEST_TIMEOUT)
+            st = self._new_speedtest_client()
             st.get_servers()
             st.get_best_server()
+            self._st = st
             best = getattr(st, "best", None) or {}
             return ServerInfo(
                 name=best.get("name"),
@@ -260,13 +287,14 @@ class SpeedTestService:
             return None
 
     def _create_client(self, server: ServerInfo):
-        """Create a Speedtest client pre-configured with the selected server."""
+        """Return the active Speedtest client or initialize a new one."""
+        if self._st is not None:
+            return self._st
         try:
-            from speedtest import Speedtest
-
-            st = Speedtest(timeout=SPEEDTEST_TIMEOUT)
+            st = self._new_speedtest_client()
             st.get_servers()
             st.get_best_server()
+            self._st = st
             return st
         except Exception:  # pragma: no cover - defensive
             logger.exception("Failed to create speed-test client")
@@ -279,6 +307,7 @@ class SpeedTestService:
                 return None
             return float(bps) / 1_000_000.0
         except Exception:  # pragma: no cover - defensive
+            logger.exception("Download speed measurement failed")
             return None
 
     def _run_upload(self, st) -> float | None:
@@ -288,11 +317,21 @@ class SpeedTestService:
                 return None
             return float(bps) / 1_000_000.0
         except Exception:  # pragma: no cover - defensive
+            logger.exception("Upload speed measurement failed")
             return None
 
     def _measure_latency(self, host: str | None) -> dict:
-        target = host or DIAGNOSTIC_HOST
-        return ping_host(target, count=4, timeout=3.0)
+        target = self._strip_port(host) or DIAGNOSTIC_HOST
+        ping_res = ping_host(target, count=4, timeout=3.0)
+        if ping_res.get("avg_ms") is None and self._st is not None:
+            best = getattr(self._st, "best", None) or {}
+            best_lat = best.get("latency")
+            if best_lat is not None:
+                try:
+                    ping_res["avg_ms"] = float(best_lat)
+                except (TypeError, ValueError):
+                    pass
+        return ping_res
 
 
 def format_result_for_display(result: SpeedTestResult) -> dict:

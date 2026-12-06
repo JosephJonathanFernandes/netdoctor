@@ -153,3 +153,58 @@ class TestSpeedTestService:
                 result = svc.run()
         assert result.timestamp_utc is not None
         datetime.fromisoformat(result.timestamp_utc)
+
+    @patch("app.services.speed_test.check_connectivity", return_value=True)
+    @patch("app.services.speed_test.ping_host")
+    @patch("speedtest.Speedtest")
+    def test_single_speedtest_instance_and_port_stripped_for_ping(
+        self, mock_st_cls, mock_ping, mock_conn
+    ):
+        mock_st = _make_speedtest_mock()
+        mock_st_cls.return_value = mock_st
+        mock_ping.return_value = {
+            "success": True,
+            "packets_sent": 4,
+            "packets_received": 4,
+            "avg_ms": 15.0,
+            "min_ms": 14.0,
+            "max_ms": 16.0,
+            "jitter_ms": 1.0,
+            "packet_loss_percent": 0.0,
+            "raw": "",
+            "error": None,
+        }
+
+        svc = SpeedTestService()
+        result = svc.run()
+
+        assert result.status == "completed"
+        assert mock_st_cls.call_count == 1
+        first_ping_target = mock_ping.call_args_list[0].args[0]
+        assert first_ping_target == "test.example.com"
+
+    @patch("app.services.speed_test.check_connectivity", return_value=True)
+    @patch("app.services.speed_test.ping_host")
+    @patch("speedtest.Speedtest")
+    def test_cancel_resets_on_next_run(self, mock_st_cls, mock_ping, mock_conn):
+        mock_st_cls.return_value = _make_speedtest_mock()
+        mock_ping.return_value = {
+            "success": True,
+            "packets_sent": 4,
+            "packets_received": 4,
+            "avg_ms": 15.0,
+            "min_ms": 14.0,
+            "max_ms": 16.0,
+            "jitter_ms": 1.0,
+            "packet_loss_percent": 0.0,
+            "raw": "",
+            "error": None,
+        }
+
+        svc = SpeedTestService()
+        svc.cancel()
+        assert svc.is_cancelled() is True
+
+        result = svc.run()
+        assert result.status == "completed"
+        assert svc.is_cancelled() is False

@@ -1,4 +1,4 @@
-"""Test History page: sortable table, date filtering, graphs, stats, export."""
+"""Test History page: summary bar, date filter, tabbed records table & trends."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -30,7 +31,7 @@ from app.database.repository import (
 )
 from app.services.report_export import ReportService
 from app.ui.chart import MplCanvas
-from app.ui.theme import DARK, add_shadow, make_card, palette_dict
+from app.ui.theme import make_card, make_flat_card, palette_dict
 
 
 class HistoryPage(QWidget):
@@ -40,33 +41,53 @@ class HistoryPage(QWidget):
         self._report_service = ReportService(self._repo)
         self._records = []
         self._dark = True
+        self._high_contrast = False
 
         self._build_ui()
         self.refresh()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 20, 20, 20)
-        root.setSpacing(16)
+        root.setContentsMargins(24, 22, 24, 20)
+        root.setSpacing(14)
 
+        # Header
         header = QHBoxLayout()
+        header_col = QVBoxLayout()
+        header_col.setSpacing(2)
         title = QLabel("Test History")
         title.setObjectName("h1")
-        subtitle = QLabel("Saved speed-test results")
+        subtitle = QLabel("Saved speed-test results, comparisons, and trends")
         subtitle.setObjectName("muted")
-        header_col = QVBoxLayout()
-        header_col.setSpacing(4)
         header_col.addWidget(title)
         header_col.addWidget(subtitle)
         header.addLayout(header_col)
         header.addStretch()
         root.addLayout(header)
 
-        # Filters
+        # Compact summary stats strip
+        stats_card = make_flat_card()
+        stats_layout = QHBoxLayout(stats_card)
+        stats_layout.setContentsMargins(16, 10, 16, 10)
+        stats_layout.setSpacing(24)
+        self.stat_count = QLabel("Tests: 0")
+        self.stat_avg_dl = QLabel("Avg download: n/a")
+        self.stat_avg_ul = QLabel("Avg upload: n/a")
+        self.stat_avg_lat = QLabel("Avg latency: n/a")
+        for lbl in (self.stat_count, self.stat_avg_dl, self.stat_avg_ul, self.stat_avg_lat):
+            lbl.setStyleSheet("font-size: 12px; font-weight: 600;")
+        stats_layout.addWidget(self.stat_count)
+        stats_layout.addWidget(self.stat_avg_dl)
+        stats_layout.addWidget(self.stat_avg_ul)
+        stats_layout.addWidget(self.stat_avg_lat)
+        stats_layout.addStretch()
+        root.addWidget(stats_card)
+
+        # Slim filter bar
         filter_card = make_card()
         filter_layout = QHBoxLayout(filter_card)
-        filter_layout.setContentsMargins(16, 12, 16, 12)
-        filter_layout.setSpacing(12)
+        filter_layout.setContentsMargins(14, 10, 14, 10)
+        filter_layout.setSpacing(10)
 
         self.use_filter = QCheckBox("Filter by date range")
         self.use_filter.setChecked(False)
@@ -83,98 +104,99 @@ class HistoryPage(QWidget):
         self.date_to.setEnabled(False)
 
         self.btn_refresh = QPushButton("Apply")
-        self.btn_refresh.setMinimumHeight(34)
         self.btn_refresh.setCursor(Qt.PointingHandCursor)
 
         filter_layout.addWidget(self.use_filter)
-        filter_layout.addWidget(QLabel("From:"))
+        filter_layout.addSpacing(8)
+        from_lbl = QLabel("From")
+        from_lbl.setObjectName("muted")
+        to_lbl = QLabel("To")
+        to_lbl.setObjectName("muted")
+        filter_layout.addWidget(from_lbl)
         filter_layout.addWidget(self.date_from)
-        filter_layout.addWidget(QLabel("To:"))
+        filter_layout.addWidget(to_lbl)
         filter_layout.addWidget(self.date_to)
         filter_layout.addWidget(self.btn_refresh)
         filter_layout.addStretch()
         root.addWidget(filter_card)
 
-        # Stats
-        stats_card = make_card()
-        stats_layout = QHBoxLayout(stats_card)
-        stats_layout.setContentsMargins(16, 12, 16, 12)
-        stats_layout.setSpacing(20)
-        self.stat_count = QLabel("Tests: 0")
-        self.stat_avg_dl = QLabel("Avg download: n/a")
-        self.stat_avg_ul = QLabel("Avg upload: n/a")
-        self.stat_avg_lat = QLabel("Avg latency: n/a")
-        for lbl in (self.stat_count, self.stat_avg_dl, self.stat_avg_ul, self.stat_avg_lat):
-            lbl.setObjectName("muted")
-            lbl.setStyleSheet("font-size: 13px; font-weight: 700;")
-        stats_layout.addWidget(self.stat_count)
-        stats_layout.addWidget(self.stat_avg_dl)
-        stats_layout.addWidget(self.stat_avg_ul)
-        stats_layout.addWidget(self.stat_avg_lat)
-        stats_layout.addStretch()
-        root.addWidget(stats_card)
+        # Tabbed Records & Trends view
+        self.tabs = QTabWidget()
 
-        # Table
+        # Tab 1: Records table + actions
+        records_tab = QWidget()
+        records_layout = QVBoxLayout(records_tab)
+        records_layout.setContentsMargins(0, 4, 0, 0)
+        records_layout.setSpacing(12)
+
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels([
             "Timestamp", "Download", "Upload", "Latency", "Jitter",
             "Packet loss", "Server", "Status",
         ])
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(34)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.ExtendedSelection)
         self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
         self.table.setSortingEnabled(True)
-        root.addWidget(self.table, 1)
+        records_layout.addWidget(self.table, 1)
 
-        # Actions
         actions = QHBoxLayout()
+        actions.setSpacing(8)
         self.btn_delete = QPushButton("Delete selected")
         self.btn_delete.setObjectName("danger")
-        self.btn_delete.setMinimumHeight(38)
         self.btn_delete.setCursor(Qt.PointingHandCursor)
         self.btn_delete.setEnabled(False)
-        self.btn_clear = QPushButton("Clear all history")
+        self.btn_clear = QPushButton("Clear all")
         self.btn_clear.setObjectName("danger")
-        self.btn_clear.setMinimumHeight(38)
         self.btn_clear.setCursor(Qt.PointingHandCursor)
-        self.btn_export_csv = QPushButton("Export CSV")
-        self.btn_export_csv.setMinimumHeight(38)
-        self.btn_export_csv.setCursor(Qt.PointingHandCursor)
-        self.btn_export_json = QPushButton("Export JSON")
-        self.btn_export_json.setMinimumHeight(38)
-        self.btn_export_json.setCursor(Qt.PointingHandCursor)
-        self.btn_export_report = QPushButton("Export Report")
-        self.btn_export_report.setMinimumHeight(38)
-        self.btn_export_report.setCursor(Qt.PointingHandCursor)
-        self.btn_compare = QPushButton("Compare selected")
-        self.btn_compare.setMinimumHeight(38)
+        self.btn_compare = QPushButton("Compare (2)")
         self.btn_compare.setCursor(Qt.PointingHandCursor)
         self.btn_compare.setEnabled(False)
+        self.btn_export_csv = QPushButton("Export CSV")
+        self.btn_export_csv.setCursor(Qt.PointingHandCursor)
+        self.btn_export_json = QPushButton("Export JSON")
+        self.btn_export_json.setCursor(Qt.PointingHandCursor)
+        self.btn_export_report = QPushButton("Export Report")
+        self.btn_export_report.setObjectName("primary")
+        self.btn_export_report.setCursor(Qt.PointingHandCursor)
+
         actions.addWidget(self.btn_delete)
         actions.addWidget(self.btn_clear)
+        actions.addWidget(self.btn_compare)
         actions.addStretch()
         actions.addWidget(self.btn_export_csv)
         actions.addWidget(self.btn_export_json)
         actions.addWidget(self.btn_export_report)
-        actions.addWidget(self.btn_compare)
-        root.addLayout(actions)
+        records_layout.addLayout(actions)
+        self.tabs.addTab(records_tab, "Records")
 
-        # Graphs
-        graphs_card = make_card()
-        graphs_layout = QVBoxLayout(graphs_card)
-        graphs_layout.setContentsMargins(16, 12, 16, 12)
-        graphs_layout.setSpacing(10)
-        gtitle = QLabel("Historical trends")
-        gtitle.setObjectName("h2")
+        # Tab 2: Historical Trends charts
+        trends_tab = QWidget()
+        trends_layout = QVBoxLayout(trends_tab)
+        trends_layout.setContentsMargins(0, 4, 0, 0)
+        trends_layout.setSpacing(12)
+
+        dl_card = make_card()
+        dl_layout = QVBoxLayout(dl_card)
+        dl_layout.setContentsMargins(16, 14, 16, 14)
         self.chart_dl = MplCanvas(width=8, height=2.8, dark=True)
+        dl_layout.addWidget(self.chart_dl)
+        trends_layout.addWidget(dl_card, 1)
+
+        ul_card = make_card()
+        ul_layout = QVBoxLayout(ul_card)
+        ul_layout.setContentsMargins(16, 14, 16, 14)
         self.chart_ul = MplCanvas(width=8, height=2.8, dark=True)
-        graphs_layout.addWidget(gtitle)
-        graphs_layout.addWidget(self.chart_dl)
-        graphs_layout.addWidget(self.chart_ul)
-        add_shadow(graphs_card)
-        root.addWidget(graphs_card, 1)
+        ul_layout.addWidget(self.chart_ul)
+        trends_layout.addWidget(ul_card, 1)
+
+        self.tabs.addTab(trends_tab, "Trends")
+        root.addWidget(self.tabs, 1)
 
         self.btn_refresh.clicked.connect(self.refresh)
         self.btn_delete.clicked.connect(self._delete_selected)
@@ -246,16 +268,23 @@ class HistoryPage(QWidget):
         count = stats.get("count") or 0
         self.stat_count.setText(f"Tests: {count}")
         self.stat_avg_dl.setText(
-            f"Avg download: {stats['avg_download']:.2f} Mbps" if stats.get("avg_download") is not None else "Avg download: n/a"
+            f"Avg download: {stats['avg_download']:.2f} Mbps"
+            if stats.get("avg_download") is not None
+            else "Avg download: n/a"
         )
         self.stat_avg_ul.setText(
-            f"Avg upload: {stats['avg_upload']:.2f} Mbps" if stats.get("avg_upload") is not None else "Avg upload: n/a"
+            f"Avg upload: {stats['avg_upload']:.2f} Mbps"
+            if stats.get("avg_upload") is not None
+            else "Avg upload: n/a"
         )
         self.stat_avg_lat.setText(
-            f"Avg latency: {stats['avg_latency']:.1f} ms" if stats.get("avg_latency") is not None else "Avg latency: n/a"
+            f"Avg latency: {stats['avg_latency']:.1f} ms"
+            if stats.get("avg_latency") is not None
+            else "Avg latency: n/a"
         )
 
     def _refresh_graphs(self) -> None:
+        colors = palette_dict(self._dark, self._high_contrast)
         ordered = sorted(
             [r for r in self._records if r.get("status") == "completed"],
             key=lambda r: r.get("timestamp_utc") or "",
@@ -265,8 +294,11 @@ class HistoryPage(QWidget):
 
         if dl_pts:
             self.chart_dl.plot_line(
-                list(range(len(dl_pts))), dl_pts,
-                color=DARK["accent"], ylabel="Mbps", title="Download speed over time",
+                list(range(len(dl_pts))),
+                dl_pts,
+                color=colors["accent"],
+                ylabel="Mbps",
+                title="Download speed over time",
             )
             self.chart_dl.show()
         else:
@@ -274,8 +306,11 @@ class HistoryPage(QWidget):
 
         if ul_pts:
             self.chart_ul.plot_line(
-                list(range(len(ul_pts))), ul_pts,
-                color=DARK["success"], ylabel="Mbps", title="Upload speed over time",
+                list(range(len(ul_pts))),
+                ul_pts,
+                color=colors["success"],
+                ylabel="Mbps",
+                title="Upload speed over time",
             )
             self.chart_ul.show()
         else:
@@ -304,7 +339,8 @@ class HistoryPage(QWidget):
         if test_id is None:
             return
         confirm = QMessageBox.question(
-            self, "Delete record",
+            self,
+            "Delete record",
             "Delete this speed-test record? This cannot be undone.",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
@@ -317,7 +353,8 @@ class HistoryPage(QWidget):
         if not self._records:
             return
         confirm = QMessageBox.question(
-            self, "Clear all history",
+            self,
+            "Clear all history",
             "Delete all saved speed-test records? This cannot be undone.",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
@@ -330,7 +367,8 @@ class HistoryPage(QWidget):
         if not self._records:
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export history to CSV",
+            self,
+            "Export history to CSV",
             "netdoctor_history.csv",
             "CSV files (*.csv)",
         )
@@ -339,7 +377,8 @@ class HistoryPage(QWidget):
         try:
             written = export_speed_tests_csv(path, self._records)
             QMessageBox.information(
-                self, "Export complete",
+                self,
+                "Export complete",
                 f"Exported {written} record(s) to {path}.",
             )
         except Exception as exc:
@@ -349,7 +388,8 @@ class HistoryPage(QWidget):
         if not self._records:
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export history to JSON",
+            self,
+            "Export history to JSON",
             "netdoctor_history.json",
             "JSON files (*.json)",
         )
@@ -358,7 +398,8 @@ class HistoryPage(QWidget):
         try:
             written = export_speed_tests_json(path, self._records)
             QMessageBox.information(
-                self, "Export complete",
+                self,
+                "Export complete",
                 f"Exported {written} record(s) to {path}.",
             )
         except Exception as exc:
@@ -368,7 +409,9 @@ class HistoryPage(QWidget):
         if not self._records:
             return
         path, _selected = QFileDialog.getSaveFileName(
-            self, "Export Report", "netdoctor_report.html",
+            self,
+            "Export Report",
+            "netdoctor_report.html",
             "HTML Report (*.html);;PDF Report (*.pdf)",
         )
         if not path:
@@ -381,7 +424,8 @@ class HistoryPage(QWidget):
                     path += ".html"
                 written = self._report_service.export_html(path, self._records)
             QMessageBox.information(
-                self, "Report Exported",
+                self,
+                "Report Exported",
                 f"Exported {written} record(s) to {path}.",
             )
         except Exception as exc:
@@ -410,10 +454,10 @@ class HistoryPage(QWidget):
 
     def apply_theme(self, dark: bool, high_contrast: bool = False) -> None:
         self._dark = dark
-        self.chart_dl._colors = palette_dict(dark)
-        self.chart_ul._colors = palette_dict(dark)
-        self.chart_dl.draw()
-        self.chart_ul.draw()
+        self._high_contrast = high_contrast
+        self.chart_dl.set_theme(dark, high_contrast)
+        self.chart_ul.set_theme(dark, high_contrast)
+        self._refresh_graphs()
 
 
 class ComparisonDialog(QDialog):
@@ -439,25 +483,46 @@ class ComparisonDialog(QDialog):
         grid.setSpacing(12)
 
         headers = ["Metric", "Test 1", "Test 2", "Difference"]
-        grid.addWidget(QLabel(headers[0]), 0, 0)
-        grid.addWidget(QLabel(headers[1]), 0, 1)
-        grid.addWidget(QLabel(headers[2]), 0, 2)
-        grid.addWidget(QLabel(headers[3]), 0, 3)
+        for col, h in enumerate(headers):
+            lbl = QLabel(h)
+            lbl.setObjectName("muted")
+            lbl.setStyleSheet("font-size: 11px; font-weight: 700; text-transform: uppercase;")
+            grid.addWidget(lbl, 0, col)
 
         r1, r2 = self._records[0], self._records[1]
         rows = [
             ("Timestamp", self._fmt_ts(r1), self._fmt_ts(r2), ""),
             ("Server", r1.get("server_name") or "n/a", r2.get("server_name") or "n/a", ""),
-            ("Download", self._fmt_mbps(r1.get("download_mbps")),
-             self._fmt_mbps(r2.get("download_mbps")), self._diff_mbps(r1, r2)),
-            ("Upload", self._fmt_mbps(r1.get("upload_mbps")),
-             self._fmt_mbps(r2.get("upload_mbps")), self._diff_mbps(r1, r2, "upload")),
-            ("Latency", self._fmt_ms(r1.get("latency_ms")),
-             self._fmt_ms(r2.get("latency_ms")), self._diff_ms(r1, r2)),
-            ("Jitter", self._fmt_ms(r1.get("jitter_ms")),
-             self._fmt_ms(r2.get("jitter_ms")), self._diff_ms(r1, r2, "jitter_ms")),
-            ("Packet loss", self._fmt_pct(r1.get("packet_loss_percent")),
-             self._fmt_pct(r2.get("packet_loss_percent")), self._diff_pct(r1, r2)),
+            (
+                "Download",
+                self._fmt_mbps(r1.get("download_mbps")),
+                self._fmt_mbps(r2.get("download_mbps")),
+                self._diff_mbps(r1, r2),
+            ),
+            (
+                "Upload",
+                self._fmt_mbps(r1.get("upload_mbps")),
+                self._fmt_mbps(r2.get("upload_mbps")),
+                self._diff_mbps(r1, r2, "upload_mbps"),
+            ),
+            (
+                "Latency",
+                self._fmt_ms(r1.get("latency_ms")),
+                self._fmt_ms(r2.get("latency_ms")),
+                self._diff_ms(r1, r2),
+            ),
+            (
+                "Jitter",
+                self._fmt_ms(r1.get("jitter_ms")),
+                self._fmt_ms(r2.get("jitter_ms")),
+                self._diff_ms(r1, r2, "jitter_ms"),
+            ),
+            (
+                "Packet loss",
+                self._fmt_pct(r1.get("packet_loss_percent")),
+                self._fmt_pct(r2.get("packet_loss_percent")),
+                self._diff_pct(r1, r2),
+            ),
             ("Status", r1.get("status") or "—", r2.get("status") or "—", ""),
         ]
 
@@ -468,7 +533,7 @@ class ComparisonDialog(QDialog):
             v2_lbl = QLabel(v2)
             d_lbl = QLabel(diff)
             if diff:
-                d_lbl.setStyleSheet("font-weight: 700; color: #2563eb;")
+                d_lbl.setStyleSheet("font-weight: 700; color: #3b82f6;")
             grid.addWidget(m_lbl, i, 0)
             grid.addWidget(v1_lbl, i, 1)
             grid.addWidget(v2_lbl, i, 2)
@@ -484,7 +549,6 @@ class ComparisonDialog(QDialog):
     def _fmt_ts(rec: dict) -> str:
         ts = rec.get("timestamp") or ""
         try:
-            from datetime import datetime
             dt = datetime.fromisoformat(ts)
             return dt.strftime("%Y-%m-%d %H:%M:%S")
         except (ValueError, TypeError):

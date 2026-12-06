@@ -67,3 +67,16 @@ def test_settings_theme_toggle(app, qtbot):
     assert window._dark is True
 
     window.close()
+
+
+def test_sidebar_buttons_switch_pages(app, qtbot):
+    """Verify clicking every sidebar button switches to the corresponding page."""
+    window = MainWindow()
+    qtbot.addWidget(window)
+
+    for key, btn in window._nav_buttons:
+        btn.click()
+        assert window._stack.currentWidget() is window._pages[key], f"sidebar click failed for {key}"
+        assert btn.isChecked() is True
+
+    window.close()

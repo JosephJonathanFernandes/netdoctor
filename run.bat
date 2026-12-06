@@ -7,7 +7,7 @@ setlocal
 set "SCRIPT_DIR=%~dp0"
 cd /d "%SCRIPT_DIR%"
 
-echo "NetDoctor - launching..."
+echo NetDoctor - launching...
 
 REM Check Python
 python --version >nul 2>&1
@@ -18,17 +18,28 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-REM Install dependencies if requirements.txt exists
-if exist requirements.txt (
-    echo Installing/updating dependencies...
-    python -m pip install -r requirements.txt
-    if %errorlevel% neq 0 (
-        echo WARNING: Failed to install some dependencies.
+REM Install dependencies only if any core package is missing
+python -c "import PySide6, psutil, matplotlib, speedtest, pydantic, fpdf, requests" >nul 2>&1
+if %errorlevel% neq 0 (
+    if exist requirements.txt (
+        echo Installing missing dependencies...
+        python -m pip install -r requirements.txt
+        if %errorlevel% neq 0 (
+            echo ERROR: Failed to install required dependencies.
+            pause
+            exit /b 1
+        )
     )
 )
 
 REM Launch the application
 echo Starting NetDoctor...
-start "" python main.py
+python main.py
+if %errorlevel% neq 0 (
+    echo.
+    echo ERROR: NetDoctor exited with code %errorlevel%.
+    pause
+    exit /b %errorlevel%
+)
 
 endlocal

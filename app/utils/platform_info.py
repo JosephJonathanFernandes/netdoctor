@@ -88,8 +88,9 @@ def ping_host(
         return result
 
     cmd = [ping_exe, "-n", str(count), "-w", str(int(timeout * 1000)), host]
+    proc_timeout = max(timeout + 5.0, count * (timeout + 1.0))
     try:
-        proc = run_command(cmd, timeout=timeout + 5.0)
+        proc = run_command(cmd, timeout=proc_timeout)
     except subprocess.TimeoutExpired as exc:
         result["error"] = f"ping timed out after {timeout}s"
         result["raw"] = str(exc)

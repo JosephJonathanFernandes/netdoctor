@@ -1,4 +1,4 @@
-"""Network Monitor page: real-time interface traffic with a live graph."""
+"""Network Monitor page: real-time interface traffic with a live chart."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.ui.chart import MplCanvas
-from app.ui.theme import add_shadow, make_card, palette_dict
+from app.ui.theme import make_card
 from app.ui.widgets import MetricTile
 from app.utils.formatting import format_bits_per_sec, format_bytes, format_ms
 from app.workers.monitoring_worker import MonitoringWorker
@@ -29,6 +29,7 @@ class MonitorPage(QWidget):
         self._worker: MonitoringWorker | None = None
         self._running = False
         self._dark = True
+        self._high_contrast = False
 
         max_points = 200
         self._times: deque[float] = deque(maxlen=max_points)
@@ -41,47 +42,47 @@ class MonitorPage(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 20, 20, 20)
-        root.setSpacing(16)
+        root.setContentsMargins(24, 22, 24, 20)
+        root.setSpacing(18)
 
+        # Header with right-aligned interval control + Start/Stop actions
         header = QHBoxLayout()
+        header.setSpacing(10)
+        header_col = QVBoxLayout()
+        header_col.setSpacing(2)
         title = QLabel("Network Monitor")
         title.setObjectName("h1")
         subtitle = QLabel("Real-time interface traffic and latency")
         subtitle.setObjectName("muted")
-        header_col = QVBoxLayout()
-        header_col.setSpacing(4)
         header_col.addWidget(title)
         header_col.addWidget(subtitle)
         header.addLayout(header_col)
         header.addStretch()
-        root.addLayout(header)
 
-        control = QHBoxLayout()
-        self.start_btn = QPushButton("Start Monitoring")
-        self.start_btn.setObjectName("primary")
-        self.start_btn.setMinimumHeight(44)
-        self.start_btn.setCursor(Qt.PointingHandCursor)
-        self.stop_btn = QPushButton("Stop")
-        self.stop_btn.setObjectName("danger")
-        self.stop_btn.setMinimumHeight(44)
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.setCursor(Qt.PointingHandCursor)
-        self.interval_label = QLabel("Interval:")
+        self.interval_label = QLabel("Interval")
         self.interval_label.setObjectName("muted")
         self.interval_spin = QSpinBox()
         self.interval_spin.setRange(1, 60)
-        self.interval_spin.setValue(int(self._interval))
+        self.interval_spin.setValue(max(1, int(self._interval)))
         self.interval_spin.setSuffix(" s")
         self.interval_spin.setToolTip("Sampling interval")
-        control.addWidget(self.start_btn)
-        control.addWidget(self.stop_btn)
-        control.addSpacing(20)
-        control.addWidget(self.interval_label)
-        control.addWidget(self.interval_spin)
-        control.addStretch()
-        root.addLayout(control)
 
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setObjectName("danger")
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.setCursor(Qt.PointingHandCursor)
+
+        self.start_btn = QPushButton("Start Monitoring")
+        self.start_btn.setObjectName("primary")
+        self.start_btn.setCursor(Qt.PointingHandCursor)
+
+        header.addWidget(self.interval_label)
+        header.addWidget(self.interval_spin)
+        header.addWidget(self.stop_btn)
+        header.addWidget(self.start_btn)
+        root.addLayout(header)
+
+        # Metrics grid (3x2)
         metrics = QGridLayout()
         metrics.setSpacing(12)
         self.tile_sent = MetricTile("Bytes sent")
@@ -100,31 +101,28 @@ class MonitorPage(QWidget):
             metrics.setColumnStretch(c, 1)
         root.addLayout(metrics)
 
+        # Live chart card
         chart_card = make_card()
         chart_layout = QVBoxLayout(chart_card)
-        chart_layout.setContentsMargins(18, 14, 18, 14)
+        chart_layout.setContentsMargins(18, 16, 18, 16)
         chart_layout.setSpacing(10)
         ctitle = QLabel("Live activity (interface traffic)")
         ctitle.setObjectName("h2")
-        self.chart = MplCanvas(width=9, height=3.6, dark=True)
+        self.chart = MplCanvas(width=9, height=3.8, dark=True)
         self.chart.setMinimumHeight(260)
-        self.chart_empty = QLabel("Start monitoring to see live activity")
+        self.chart_empty = QLabel("Click Start Monitoring to stream live interface throughput.")
         self.chart_empty.setObjectName("muted")
         self.chart_empty.setAlignment(Qt.AlignCenter)
         chart_layout.addWidget(ctitle)
-        chart_layout.addWidget(self.chart)
-        chart_layout.addWidget(self.chart_empty)
-        add_shadow(chart_card)
+        chart_layout.addWidget(self.chart, 1)
+        chart_layout.addWidget(self.chart_empty, 1)
+        self.chart.hide()
         root.addWidget(chart_card, 1)
 
         note = QLabel(
-            "These counters measure system-wide network interface traffic "
-            "(local network + internet). They are not the same as verified "
-            "internet throughput from a speed test."
+            "Counters reflect system-wide interface traffic (local + internet), not ISP throughput."
         )
-        note.setObjectName("muted")
-        note.setWordWrap(True)
-        note.setStyleSheet("font-size: 11px;")
+        note.setObjectName("caption")
         root.addWidget(note)
 
         self.start_btn.clicked.connect(self.start_monitoring)
@@ -175,21 +173,11 @@ class MonitorPage(QWidget):
         self._download_bps.append(down)
         self._latency_ms.append(lat)
 
-        self.tile_sent.set_value(
-            format_bytes(sample.get("bytes_sent")), "interface total"
-        )
-        self.tile_recv.set_value(
-            format_bytes(sample.get("bytes_recv")), "interface total"
-        )
-        self.tile_up.set_value(
-            format_bits_per_sec(up), "interface upload"
-        )
-        self.tile_down.set_value(
-            format_bits_per_sec(down), "interface download"
-        )
-        self.tile_latency.set_value(
-            format_ms(lat), "to 1.1.1.1 (best effort)"
-        )
+        self.tile_sent.set_value(format_bytes(sample.get("bytes_sent")), "interface total")
+        self.tile_recv.set_value(format_bytes(sample.get("bytes_recv")), "interface total")
+        self.tile_up.set_value(format_bits_per_sec(up), "interface upload")
+        self.tile_down.set_value(format_bits_per_sec(down), "interface download")
+        self.tile_latency.set_value(format_ms(lat), "to 1.1.1.1 (best effort)")
         self._refresh_chart()
 
     def _on_error(self, message: str) -> None:
@@ -224,13 +212,15 @@ class MonitorPage(QWidget):
         up_mbps = [(b or 0) / 1_000_000.0 for b in self._upload_bps]
         self.chart._axes.clear()
         colors = self.chart._colors
-        self.chart._axes.plot(xs, down_mbps, color=colors["accent"], linewidth=1.6, label="Download (Mbps)")
-        self.chart._axes.plot(xs, up_mbps, color=colors["success"], linewidth=1.6, label="Upload (Mbps)")
-        self.chart._axes.set_ylabel("Mbps", color=colors["text_muted"])
-        self.chart._axes.set_xlabel("Elapsed (s)", color=colors["text_muted"])
-        self.chart._axes.set_title("Interface throughput", color=colors["text"], fontsize=10, pad=8)
-        self.chart._axes.legend(fontsize=7, frameon=False, loc="upper left")
-        self.chart._apply_style()
+        self.chart._axes.plot(xs, down_mbps, color=colors["accent"], linewidth=2.0, label="Download (Mbps)")
+        self.chart._axes.plot(xs, up_mbps, color=colors["success"], linewidth=2.0, label="Upload (Mbps)")
+        if len(xs) >= 2:
+            self.chart._axes.fill_between(xs, down_mbps, color=colors["accent"], alpha=0.12)
+            self.chart._axes.fill_between(xs, up_mbps, color=colors["success"], alpha=0.10)
+        self.chart._axes.set_ylabel("Mbps", color=colors["text_muted"], fontsize=8)
+        self.chart._axes.set_xlabel("Elapsed (s)", color=colors["text_muted"], fontsize=8)
+        self.chart._axes.legend(fontsize=8, frameon=False, loc="upper left", labelcolor=colors["text_muted"])
+        self.chart._apply_style(show_y_ticks=True)
         self.chart.figure.tight_layout()
         self.chart.draw()
 
@@ -239,5 +229,7 @@ class MonitorPage(QWidget):
 
     def apply_theme(self, dark: bool, high_contrast: bool = False) -> None:
         self._dark = dark
-        self.chart._colors = palette_dict(dark)
-        self.chart.draw()
+        self._high_contrast = high_contrast
+        self.chart.set_theme(dark, high_contrast)
+        if self._times:
+            self._refresh_chart()

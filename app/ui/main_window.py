@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, Qt, QTranslator, QLocale, QCoreApplication
+from PySide6.QtCore import QCoreApplication, QLocale, QSize, Qt, QTimer, QTranslator
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -34,7 +34,8 @@ from app.ui.history_page import HistoryPage
 from app.ui.monitor_page import MonitorPage
 from app.ui.settings_page import SettingsPage
 from app.ui.speed_test_page import SpeedTestPage
-from app.ui.theme import apply_theme
+from app.ui.theme import apply_theme, palette_dict
+from app.ui.widgets import make_vector_icon, make_vector_pixmap
 from app.utils.logging import configure_logging, get_logger
 from app.utils.settings import Settings
 
@@ -81,7 +82,8 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_tray()
 
-        apply_theme(QApplication.instance(), dark=self._dark)
+        apply_theme(QApplication.instance(), dark=self._dark, high_contrast=self._settings.high_contrast)
+        self.apply_theme_to_pages(self._dark, self._settings.high_contrast)
         self.setWindowIcon(self._create_app_icon())
         self.statusBar().showMessage(self.tr("Ready"))
         logger.info("Main window initialized")
@@ -91,6 +93,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     def _build_ui(self) -> None:
         central = QWidget()
+        central.setObjectName("central")
         self.setCentralWidget(central)
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
@@ -99,21 +102,41 @@ class MainWindow(QMainWindow):
         # Sidebar
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(230)
-        sidebar.setStyleSheet(
-            "QFrame#sidebar { background-color: #161622; border-right: 1px solid #2a2a3c; }"
-        )
+        sidebar.setFixedWidth(216)
         sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(14, 18, 14, 14)
-        sidebar_layout.setSpacing(8)
+        sidebar_layout.setContentsMargins(12, 16, 12, 14)
+        sidebar_layout.setSpacing(4)
 
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(6, 2, 6, 10)
+        brand_row.setSpacing(10)
+        brand_icon = QLabel()
+        brand_icon.setFixedSize(26, 26)
+        brand_icon.setAlignment(Qt.AlignCenter)
+        brand_icon.setStyleSheet("background-color: #3b82f6; border-radius: 6px;")
+        brand_icon.setPixmap(make_vector_pixmap("network", "#ffffff", size=16))
         app_label = QLabel(APP_NAME)
-        app_label.setStyleSheet(
-            "font-size: 18px; font-weight: 800; color: #89b4fa; padding-bottom: 14px;"
-        )
-        sidebar_layout.addWidget(app_label)
+        app_label.setStyleSheet("font-size: 16px; font-weight: 700; letter-spacing: -0.2px;")
+        brand_row.addWidget(brand_icon)
+        brand_row.addWidget(app_label)
+        brand_row.addStretch()
+        sidebar_layout.addLayout(brand_row)
+
+        sep = QFrame()
+        sep.setObjectName("separator")
+        sep.setFrameShape(QFrame.HLine)
+        sidebar_layout.addWidget(sep)
+        sidebar_layout.addSpacing(8)
 
         self._nav_buttons = []
+        self._nav_icon_keys = {
+            "dashboard": "dashboard",
+            "speed_test": "speed",
+            "monitor": "monitor",
+            "history": "history",
+            "diagnostics": "diagnostics",
+            "settings": "settings",
+        }
         nav_items = [
             ("dashboard", self.tr("Dashboard")),
             ("speed_test", self.tr("Speed Test")),
@@ -122,6 +145,14 @@ class MainWindow(QMainWindow):
             ("diagnostics", self.tr("Diagnostics")),
             ("settings", self.tr("Settings")),
         ]
+        nav_handlers = {
+            "dashboard": self._show_dashboard,
+            "speed_test": self._show_speed_test,
+            "monitor": self._show_monitor,
+            "history": self._show_history,
+            "diagnostics": self._show_diagnostics,
+            "settings": self._show_settings,
+        }
         for key, label in nav_items:
             btn = QPushButton(label)
             btn.setObjectName("sidebar")
@@ -129,12 +160,17 @@ class MainWindow(QMainWindow):
             btn.setCursor(Qt.PointingHandCursor)
             btn.setAccessibleName(label)
             btn.setAccessibleDescription(f"Navigate to {label} page")
+            btn.setIconSize(QSize(16, 16))
+            btn.clicked.connect(nav_handlers[key])
             sidebar_layout.addWidget(btn)
             self._nav_buttons.append((key, btn))
 
+        self._refresh_sidebar_icons(self._dark, self._settings.high_contrast)
+
         sidebar_layout.addStretch()
-        ver = QLabel(f"v{APP_VERSION}")
-        ver.setStyleSheet("font-size: 10px; color: #64748b;")
+        ver = QLabel(f"Version {APP_VERSION}")
+        ver.setObjectName("caption")
+        ver.setContentsMargins(8, 4, 8, 2)
         sidebar_layout.addWidget(ver)
 
         # Pages
@@ -162,16 +198,15 @@ class MainWindow(QMainWindow):
         speed_page.test_completed.connect(self._on_speed_test_completed)
 
         # Keyboard shortcuts (accessibility)
-        QAction("Run Speed Test", self, shortcut=QKeySequence("Ctrl+R"),
-                triggered=self.start_speed_test)
-        QAction("Run Diagnostics", self, shortcut=QKeySequence("Ctrl+D"),
-                triggered=self._show_diagnostics)
-        QAction("Show History", self, shortcut=QKeySequence("Ctrl+H"),
-                triggered=self._show_history)
-        QAction("Show Dashboard", self, shortcut=QKeySequence("Ctrl+1"),
-                triggered=self._show_dashboard)
-        QAction("Quit", self, shortcut=QKeySequence("Ctrl+Q"),
-                triggered=self._quit_app)
+        for text, seq, slot in [
+            ("Run Speed Test", "Ctrl+R", self.start_speed_test),
+            ("Run Diagnostics", "Ctrl+D", self._show_diagnostics),
+            ("Show History", "Ctrl+H", self._show_history),
+            ("Show Dashboard", "Ctrl+1", self._show_dashboard),
+            ("Quit", "Ctrl+Q", self._quit_app),
+        ]:
+            action = QAction(text, self, shortcut=QKeySequence(seq), triggered=slot)
+            self.addAction(action)
 
         root.addWidget(sidebar)
         root.addWidget(self._stack, 1)
@@ -217,9 +252,18 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     # Navigation
     # ------------------------------------------------------------------ #
+    def _refresh_sidebar_icons(self, dark: bool, high_contrast: bool = False) -> None:
+        colors = palette_dict(dark, high_contrast)
+        active_key = next((k for k, b in self._nav_buttons if b.isChecked()), "dashboard")
+        for key, btn in self._nav_buttons:
+            icon_name = self._nav_icon_keys.get(key, "dashboard")
+            icon_color = colors["accent"] if key == active_key else colors["text_muted"]
+            btn.setIcon(make_vector_icon(icon_name, icon_color, size=16))
+
     def _set_active_nav(self, key: str) -> None:
         for k, btn in self._nav_buttons:
             btn.setChecked(k == key)
+        self._refresh_sidebar_icons(self._dark, self._settings.high_contrast)
 
     def _show_dashboard(self) -> None:
         self._set_active_nav("dashboard")
@@ -252,6 +296,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     def apply_theme_to_pages(self, dark: bool, high_contrast: bool = False) -> None:
         self._dark = dark
+        self._refresh_sidebar_icons(dark, high_contrast)
         for page in self._pages.values():
             if hasattr(page, "apply_theme"):
                 page.apply_theme(dark, high_contrast)
@@ -408,7 +453,7 @@ class MainWindow(QMainWindow):
         self._updater_service.signals.download_finished.connect(
             self._on_updater_downloaded
         )
-        self._updater_service.start()
+        self._updater_service.check_for_updates()
 
     def _on_updater_checked(self, release) -> None:
         if release is None:
@@ -510,10 +555,19 @@ class MainWindow(QMainWindow):
         speed_page = self._pages.get("speed_test")
         if speed_page is not None and speed_page.is_running():
             speed_page.cancel_test()
+            worker = getattr(speed_page, "_worker", None)
+            if worker is not None and worker.isRunning():
+                worker.wait(2000)
         monitor_page = self._pages.get("monitor")
         if monitor_page is not None and getattr(monitor_page, "_worker", None) is not None:
             monitor_page.stop_monitoring()
+            worker = getattr(monitor_page, "_worker", None)
+            if worker is not None and worker.isRunning():
+                worker.wait(2000)
         self.stop_scheduler()
+        if self._updater_service is not None and self._updater_service.isRunning():
+            self._updater_service.quit()
+            self._updater_service.wait(3000)
 
     def closeEvent(self, event) -> None:
         if self._closing:
@@ -546,7 +600,7 @@ class MainWindow(QMainWindow):
         pix.fill(QColor(0, 0, 0, 0))
         painter = QPainter(pix)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setBrush(QColor("#89b4fa"))
+        painter.setBrush(QColor("#3b82f6"))
         painter.setPen(Qt.NoPen)
         painter.drawRoundedRect(18, 18, size - 36, size - 36, 40, 40)
 

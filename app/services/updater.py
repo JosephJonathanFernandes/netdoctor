@@ -84,7 +84,7 @@ class UpdaterService(QThread):
             return None
         url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
         try:
-            resp = requests.get(url, timeout=15, headers={"Accept": "application/vnd.github+json"})
+            resp = requests.get(url, timeout=(3, 5), headers={"Accept": "application/vnd.github+json"})
             if resp.status_code != 200:
                 return None
             data = resp.json()

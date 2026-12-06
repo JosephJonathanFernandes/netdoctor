@@ -83,17 +83,23 @@ class Settings:
         self._change_listeners: list[callable] = []
 
     def _load(self) -> AppSettings:
+        raw_interval = float(
+            self._qt.value("monitoring/interval_seconds", 2.0)
+        )
+        clamped_interval = max(0.5, min(60.0, raw_interval))
         data: dict[str, Any] = {
             "appearance": {
                 "theme": self._qt.value("appearance/theme", "dark"),
                 "chart_time_range": self._qt.value(
                     "appearance/chart_time_range", "15min"
                 ),
+                "language": self._qt.value("appearance/language", "en"),
+                "high_contrast": self._qt.value(
+                    "appearance/high_contrast", False, type=bool
+                ),
             },
             "monitoring": {
-                "interval_seconds": float(
-                    self._qt.value("monitoring/interval_seconds", 2.0)
-                ),
+                "interval_seconds": clamped_interval,
                 "notifications_enabled": self._qt.value(
                     "monitoring/notifications_enabled", True, type=bool
                 ),
@@ -135,6 +141,8 @@ class Settings:
         self._qt.setValue(
             "appearance/chart_time_range", m.appearance.chart_time_range
         )
+        self._qt.setValue("appearance/language", m.appearance.language)
+        self._qt.setValue("appearance/high_contrast", m.appearance.high_contrast)
         self._qt.setValue(
             "monitoring/interval_seconds", m.monitoring.interval_seconds
         )
@@ -188,12 +196,33 @@ class Settings:
         self._notify()
 
     @property
+    def language(self) -> Locale:
+        return self._model.appearance.language
+
+    @language.setter
+    def language(self, value: Locale) -> None:
+        self._model.appearance.language = value
+        self._save()
+        self._notify()
+
+    @property
+    def high_contrast(self) -> bool:
+        return self._model.appearance.high_contrast
+
+    @high_contrast.setter
+    def high_contrast(self, value: bool) -> None:
+        self._model.appearance.high_contrast = bool(value)
+        self._save()
+        self._notify()
+
+    @property
     def monitoring_interval(self) -> float:
         return self._model.monitoring.interval_seconds
 
     @monitoring_interval.setter
     def monitoring_interval(self, value: float) -> None:
-        self._model.monitoring.interval_seconds = round(float(value), 1)
+        clamped = max(0.5, min(60.0, round(float(value), 1)))
+        self._model.monitoring.interval_seconds = clamped
         self._save()
         self._notify()
 

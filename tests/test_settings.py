@@ -1,6 +1,19 @@
 """Unit tests for the settings model."""
 
+import pytest
+from PySide6.QtCore import QSettings
+
 from app.utils.settings import Settings
+
+
+@pytest.fixture(autouse=True)
+def isolated_qsettings(monkeypatch, tmp_path):
+    """Isolate QSettings to a temporary INI file so tests never touch the Windows Registry."""
+    ini_path = str(tmp_path / "settings.ini")
+    monkeypatch.setattr(
+        "app.utils.settings.QSettings",
+        lambda *_args, **_kwargs: QSettings(ini_path, QSettings.IniFormat),
+    )
 
 
 class TestSettingsDefaults:

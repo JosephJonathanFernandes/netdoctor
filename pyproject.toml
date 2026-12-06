@@ -63,7 +63,8 @@ build = [
 ]
 
 [project.scripts]
-netdoctor = "app.main:main"
+netdoctor = "app.__main__:main"
+netdoctor-cli = "app.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

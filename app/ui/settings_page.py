@@ -1,4 +1,4 @@
-"""Settings page: theme, monitoring interval, notifications, alerts, database info."""
+"""Settings page: scrollable, structured preferences and database tools."""
 
 from __future__ import annotations
 
@@ -13,17 +13,18 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from app.config import get_default_db_path
-from app.ui.theme import apply_theme
+from app.config import APP_VERSION, SUPPORTED_LOCALES, get_default_db_path
+from app.ui.theme import apply_theme, make_card
 from app.utils.platform_info import set_start_on_boot
 from app.utils.settings import Settings
 
@@ -37,208 +38,210 @@ class SettingsPage(QWidget):
 
         self._build_ui()
         self._load_values()
-        # Listen for settings changes from other parts of the app
         self._settings.add_change_listener(self._on_settings_changed)
 
-    def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 20, 20, 20)
-        root.setSpacing(18)
+    @staticmethod
+    def _make_section_card(title: str, subtitle: str = "") -> tuple[QFrame, QVBoxLayout]:
+        card = make_card()
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
 
+        hdr = QVBoxLayout()
+        hdr.setSpacing(2)
+        t_lbl = QLabel(title)
+        t_lbl.setObjectName("h2")
+        hdr.addWidget(t_lbl)
+        if subtitle:
+            s_lbl = QLabel(subtitle)
+            s_lbl.setObjectName("caption")
+            hdr.addWidget(s_lbl)
+        layout.addLayout(hdr)
+
+        sep = QFrame()
+        sep.setObjectName("separator")
+        sep.setFrameShape(QFrame.HLine)
+        layout.addWidget(sep)
+        return card, layout
+
+    @staticmethod
+    def _make_row(label_text: str, control: QWidget, extra: QWidget | None = None) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        lbl = QLabel(label_text)
+        lbl.setMinimumWidth(180)
+        row.addWidget(lbl)
+        row.addStretch()
+        row.addWidget(control)
+        if extra is not None:
+            row.addWidget(extra)
+        return row
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 22, 24, 20)
+        outer.setSpacing(14)
+
+        # Page header
         header = QHBoxLayout()
+        header_col = QVBoxLayout()
+        header_col.setSpacing(2)
         title = QLabel("Settings")
         title.setObjectName("h1")
-        subtitle = QLabel("Preferences and application information")
+        subtitle = QLabel("Appearance, monitoring, alerts, and database backups")
         subtitle.setObjectName("muted")
-        header_col = QVBoxLayout()
-        header_col.setSpacing(4)
         header_col.addWidget(title)
         header_col.addWidget(subtitle)
         header.addLayout(header_col)
         header.addStretch()
-        root.addLayout(header)
+        outer.addLayout(header)
 
-        # Appearance
-        appearance = QGroupBox("Appearance")
-        al = QVBoxLayout(appearance)
-        al.setContentsMargins(16, 16, 16, 16)
-        al.setSpacing(12)
-        theme_row = QHBoxLayout()
-        theme_row.addWidget(QLabel("Theme:"))
+        # Scrollable centered container
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+
+        scroll_host = QWidget()
+        scroll_host.setObjectName("scroll_host")
+        host_layout = QVBoxLayout(scroll_host)
+        host_layout.setContentsMargins(0, 0, 8, 12)
+
+        content = QWidget()
+        content.setMaximumWidth(960)
+        root = QVBoxLayout(content)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(14)
+
+        # 1. Appearance card
+        app_card, al = self._make_section_card("Appearance", "Theme, contrast, and display language")
         self.theme_combo = QComboBox()
         self.theme_combo.addItems(["Dark", "Light"])
         self.theme_combo.setMinimumWidth(140)
-        theme_row.addWidget(self.theme_combo)
-        theme_row.addStretch()
-        al.addLayout(theme_row)
-        self.btn_apply_theme = QPushButton("Apply theme")
+        self.btn_apply_theme = QPushButton("Apply")
         self.btn_apply_theme.setCursor(Qt.PointingHandCursor)
-        al.addWidget(self.btn_apply_theme)
+        al.addLayout(self._make_row("Theme", self.theme_combo, self.btn_apply_theme))
 
-        # High contrast
+        self.language_combo = QComboBox()
+        for code, name in SUPPORTED_LOCALES.items():
+            self.language_combo.addItem(name, code)
+        self.language_combo.setMinimumWidth(140)
+        al.addLayout(self._make_row("Language", self.language_combo))
+
         self.high_contrast_chk = QCheckBox("High contrast mode")
         self.high_contrast_chk.setCursor(Qt.PointingHandCursor)
         self.high_contrast_chk.setToolTip("High contrast colors for better visibility")
         al.addWidget(self.high_contrast_chk)
+        root.addWidget(app_card)
 
-        # Language
-        lang_row = QHBoxLayout()
-        lang_row.addWidget(QLabel("Language:"))
-        self.language_combo = QComboBox()
-        from app.config import SUPPORTED_LOCALES
-        for code, name in SUPPORTED_LOCALES.items():
-            self.language_combo.addItem(name, code)
-        self.language_combo.setMinimumWidth(140)
-        lang_row.addWidget(self.language_combo)
-        lang_row.addStretch()
-        al.addLayout(lang_row)
-        root.addWidget(appearance)
-
-        # Monitoring
-        monitoring = QGroupBox("Monitoring")
-        ml = QVBoxLayout(monitoring)
-        ml.setContentsMargins(16, 16, 16, 16)
-        ml.setSpacing(12)
-        interval_row = QHBoxLayout()
-        interval_row.addWidget(QLabel("Sampling interval:"))
+        # 2. Monitoring & Alerts card
+        mon_card, ml = self._make_section_card(
+            "Monitoring & Alerts", "Sampling cadence, tray behavior, and notification thresholds"
+        )
         self.interval_spin = QDoubleSpinBox()
         self.interval_spin.setRange(0.5, 60.0)
         self.interval_spin.setSingleStep(0.5)
         self.interval_spin.setSuffix(" s")
-        self.interval_spin.setMinimumWidth(120)
-        interval_row.addWidget(self.interval_spin)
-        interval_row.addStretch()
-        ml.addLayout(interval_row)
+        self.interval_spin.setMinimumWidth(140)
+        ml.addLayout(self._make_row("Sampling interval", self.interval_spin))
+
+        self.alert_latency_spin = QDoubleSpinBox()
+        self.alert_latency_spin.setRange(0, 10000)
+        self.alert_latency_spin.setSuffix(" ms")
+        self.alert_latency_spin.setMinimumWidth(140)
+        ml.addLayout(self._make_row("Latency alert threshold", self.alert_latency_spin))
+
+        self.alert_jitter_spin = QDoubleSpinBox()
+        self.alert_jitter_spin.setRange(0, 10000)
+        self.alert_jitter_spin.setSuffix(" ms")
+        self.alert_jitter_spin.setMinimumWidth(140)
+        ml.addLayout(self._make_row("Jitter alert threshold", self.alert_jitter_spin))
+
+        self.alert_loss_spin = QDoubleSpinBox()
+        self.alert_loss_spin.setRange(0, 100)
+        self.alert_loss_spin.setSuffix(" %")
+        self.alert_loss_spin.setMinimumWidth(140)
+        ml.addLayout(self._make_row("Packet loss alert threshold", self.alert_loss_spin))
+
         self.notify_chk = QCheckBox("Enable desktop notifications")
-        ml.addWidget(self.notify_chk)
-        self.tray_chk = QCheckBox("Minimize to system tray")
-        ml.addWidget(self.tray_chk)
+        self.tray_chk = QCheckBox("Minimize to system tray when closing")
         self.boot_chk = QCheckBox("Start NetDoctor on Windows boot")
+        ml.addWidget(self.notify_chk)
+        ml.addWidget(self.tray_chk)
         ml.addWidget(self.boot_chk)
-        root.addWidget(monitoring)
+        root.addWidget(mon_card)
 
-        # Alerts
-        alerts = QGroupBox("Alert thresholds")
-        al2 = QVBoxLayout(alerts)
-        al2.setContentsMargins(16, 16, 16, 16)
-        al2.setSpacing(12)
-        for label, attr in [
-            ("Latency alert (ms):", "alert_latency"),
-            ("Jitter alert (ms):", "alert_jitter"),
-            ("Packet loss alert (%):", "alert_loss"),
-        ]:
-            row = QHBoxLayout()
-            row.addWidget(QLabel(label))
-            spin = QDoubleSpinBox()
-            spin.setRange(0, 10000)
-            spin.setSuffix(" ms" if "latency" in attr or "jitter" in attr else " %")
-            spin.setMinimumWidth(120)
-            setattr(self, f"{attr}_spin", spin)
-            row.addWidget(spin)
-            row.addStretch()
-            al2.addLayout(row)
-        root.addWidget(alerts)
-
-        # Speed test
-        speedtest = QGroupBox("Speed test")
-        sl = QVBoxLayout(speedtest)
-        sl.setContentsMargins(16, 16, 16, 16)
-        sl.setSpacing(12)
-        ep_row = QHBoxLayout()
-        ep_row.addWidget(QLabel("Preferred endpoint:"))
+        # 3. Speed Test & Automation card
+        st_card, sl = self._make_section_card(
+            "Speed Test & Automation", "Speedtest.net endpoint and scheduled background checks"
+        )
         self.endpoint_combo = QComboBox()
         self.endpoint_combo.addItems(["speedtest.net (default)"])
         self.endpoint_combo.setEnabled(False)
-        ep_row.addWidget(self.endpoint_combo)
-        ep_row.addStretch()
-        sl.addLayout(ep_row)
-        note = QLabel(
-            "Custom speed-test endpoints are reserved for future releases. "
-            "The app currently uses speedtest.net through speedtest-cli."
-        )
-        note.setObjectName("muted")
-        note.setWordWrap(True)
-        note.setStyleSheet("font-size: 11px;")
-        sl.addWidget(note)
+        self.endpoint_combo.setMinimumWidth(200)
+        sl.addLayout(self._make_row("Preferred endpoint", self.endpoint_combo))
 
-        # Auto-run scheduler
-        auto_row = QHBoxLayout()
-        self.auto_run_chk = QCheckBox("Run automatic speed tests in background")
-        auto_row.addWidget(self.auto_run_chk)
-        auto_row.addStretch()
-        sl.addLayout(auto_row)
-
-        sched_row = QHBoxLayout()
-        sched_row.addWidget(QLabel("Auto-test interval:"))
         self.sched_interval_spin = QDoubleSpinBox()
         self.sched_interval_spin.setRange(5.0, 1440.0)
         self.sched_interval_spin.setSingleStep(5.0)
         self.sched_interval_spin.setSuffix(" min")
-        self.sched_interval_spin.setMinimumWidth(120)
-        sched_row.addWidget(self.sched_interval_spin)
-        sched_row.addStretch()
-        sl.addLayout(sched_row)
-        root.addWidget(speedtest)
+        self.sched_interval_spin.setMinimumWidth(140)
+        sl.addLayout(self._make_row("Auto-test interval", self.sched_interval_spin))
 
-        # Database / app info
-        info = QGroupBox("Database & application")
-        il = QVBoxLayout(info)
-        il.setContentsMargins(16, 16, 16, 16)
-        il.setSpacing(10)
+        self.auto_run_chk = QCheckBox("Run automatic speed tests in background")
+        sl.addWidget(self.auto_run_chk)
+        root.addWidget(st_card)
+
+        # 4. Data & Backups card
+        data_card, dl = self._make_section_card("Data & Backups", "SQLite storage and recovery")
         self.db_path_label = QLabel(get_default_db_path())
-        self.db_path_label.setObjectName("muted")
+        self.db_path_label.setObjectName("caption")
         self.db_path_label.setWordWrap(True)
-        self.db_path_label.setStyleSheet("font-size: 11px;")
-        self.app_info_label = QLabel(
-            f"NetDoctor {__import__('app.config', fromlist=['APP_VERSION']).APP_VERSION}  |  "
-            f"Python {platform.python_version()}  |  {platform.system()} {platform.release()}"
-        )
-        self.app_info_label.setObjectName("muted")
-        il.addWidget(QLabel("Database location:"))
-        il.addWidget(self.db_path_label)
-        il.addSpacing(4)
-        il.addWidget(self.app_info_label)
+        dl.addWidget(QLabel("Database location"))
+        dl.addWidget(self.db_path_label)
 
+        db_btn_row = QHBoxLayout()
+        db_btn_row.setSpacing(8)
         btn_open_db = QPushButton("Open database folder")
         btn_open_db.setCursor(Qt.PointingHandCursor)
-        btn_open_db.setMinimumHeight(36)
-        il.addWidget(btn_open_db)
-
-        btn_export_location = QPushButton("Open history export location")
+        btn_export_location = QPushButton("Open export folder")
         btn_export_location.setCursor(Qt.PointingHandCursor)
-        btn_export_location.setMinimumHeight(36)
-        il.addWidget(btn_export_location)
+        db_btn_row.addWidget(btn_open_db)
+        db_btn_row.addWidget(btn_export_location)
+        db_btn_row.addStretch()
+        dl.addLayout(db_btn_row)
 
-        # Backup / restore
-        backup = QGroupBox("Database backup & restore")
-        bl = QVBoxLayout(backup)
-        bl.setContentsMargins(16, 16, 16, 16)
-        bl.setSpacing(8)
-
-        btn_create_backup = QPushButton("Create backup now")
+        backup_btn_row = QHBoxLayout()
+        backup_btn_row.setSpacing(8)
+        btn_create_backup = QPushButton("Create backup")
         btn_create_backup.setCursor(Qt.PointingHandCursor)
-        btn_create_backup.setMinimumHeight(36)
-        bl.addWidget(btn_create_backup)
-
         btn_list_backups = QPushButton("List backups")
         btn_list_backups.setCursor(Qt.PointingHandCursor)
-        btn_list_backups.setMinimumHeight(36)
-        bl.addWidget(btn_list_backups)
-
-        btn_restore_backup = QPushButton("Restore from backup…")
+        btn_restore_backup = QPushButton("Restore backup…")
         btn_restore_backup.setCursor(Qt.PointingHandCursor)
-        btn_restore_backup.setMinimumHeight(36)
-        bl.addWidget(btn_restore_backup)
+        backup_btn_row.addWidget(btn_create_backup)
+        backup_btn_row.addWidget(btn_list_backups)
+        backup_btn_row.addWidget(btn_restore_backup)
+        backup_btn_row.addStretch()
+        dl.addLayout(backup_btn_row)
 
         self.backup_status = QLabel("")
-        self.backup_status.setObjectName("muted")
-        self.backup_status.setStyleSheet("font-size: 11px;")
-        bl.addWidget(self.backup_status)
+        self.backup_status.setObjectName("caption")
+        dl.addWidget(self.backup_status)
 
-        il.addWidget(backup)
+        self.app_info_label = QLabel(
+            f"NetDoctor {APP_VERSION}  •  Python {platform.python_version()}  •  "
+            f"{platform.system()} {platform.release()}"
+        )
+        self.app_info_label.setObjectName("caption")
+        dl.addWidget(self.app_info_label)
+        root.addWidget(data_card)
 
-        root.addWidget(info)
         root.addStretch()
+
+        host_layout.addWidget(content)
+        host_layout.addStretch()
+        scroll.setWidget(scroll_host)
+        outer.addWidget(scroll, 1)
 
         self.btn_apply_theme.clicked.connect(self._apply_theme)
         btn_open_db.clicked.connect(self._open_db_folder)
@@ -262,7 +265,6 @@ class SettingsPage(QWidget):
         self.notify_chk.setChecked(m.monitoring.notifications_enabled)
         self.tray_chk.setChecked(m.monitoring.minimize_to_tray)
         self.boot_chk.setChecked(m.monitoring.start_on_boot)
-        # Sync with actual registry state
         try:
             from app.utils.platform_info import is_start_on_boot_enabled
             registry_state = is_start_on_boot_enabled()
@@ -277,14 +279,11 @@ class SettingsPage(QWidget):
         self.alert_loss_spin.setValue(m.alerts.packet_loss_percent)
         self.auto_run_chk.setChecked(m.speedtest.auto_run)
         self.sched_interval_spin.setValue(60.0)
-        # Language
-        from app.config import SUPPORTED_LOCALES
         lang_code = m.appearance.language
         for i in range(self.language_combo.count()):
             if self.language_combo.itemData(i) == lang_code:
                 self.language_combo.setCurrentIndex(i)
                 break
-        # High contrast
         self.high_contrast_chk.setChecked(m.appearance.high_contrast)
 
     def _on_settings_changed(self, model) -> None:
@@ -298,25 +297,26 @@ class SettingsPage(QWidget):
         self.alert_jitter_spin.setValue(model.alerts.jitter_ms)
         self.alert_loss_spin.setValue(model.alerts.packet_loss_percent)
         self.auto_run_chk.setChecked(model.speedtest.auto_run)
-        # Language
-        from app.config import SUPPORTED_LOCALES
         lang_code = model.appearance.language
         for i in range(self.language_combo.count()):
             if self.language_combo.itemData(i) == lang_code:
                 self.language_combo.setCurrentIndex(i)
                 break
-        # High contrast
         self.high_contrast_chk.setChecked(model.appearance.high_contrast)
 
     def _apply_theme(self) -> None:
         dark = self.theme_combo.currentIndex() == 0
         high_contrast = self.high_contrast_chk.isChecked()
+        self._dark = dark
         apply_theme(QApplication.instance(), dark=dark, high_contrast=high_contrast)
         self._settings.theme = "dark" if dark else "light"
         self._settings.high_contrast = high_contrast
         self._settings.sync()
         if self._main_window is not None:
             self._main_window.apply_theme_to_pages(dark, high_contrast)
+
+    def apply_theme(self, dark: bool, high_contrast: bool = False) -> None:
+        self._dark = dark
 
     def _open_db_folder(self) -> None:
         folder = os.path.dirname(get_default_db_path())
@@ -347,13 +347,16 @@ class SettingsPage(QWidget):
 
     def _restore_backup(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Select backup to restore", "",
+            self,
+            "Select backup to restore",
+            "",
             "Backup files (*.db);;All files (*)",
         )
         if not path:
             return
         reply = QMessageBox.question(
-            self, "Confirm restore",
+            self,
+            "Confirm restore",
             "This will replace the current database with the backup. "
             "A pre-restore backup will be created automatically. Continue?",
             QMessageBox.Yes | QMessageBox.No,
@@ -363,7 +366,8 @@ class SettingsPage(QWidget):
             try:
                 self._main_window.restore_backup(path)
                 QMessageBox.information(
-                    self, "Restore complete",
+                    self,
+                    "Restore complete",
                     "Database restored. Please restart NetDoctor to apply.",
                 )
             except Exception as exc:
@@ -374,9 +378,7 @@ class SettingsPage(QWidget):
             return
         self._settings.speedtest_auto_run = checked
         if checked:
-            self._main_window.start_scheduler(
-                self.sched_interval_spin.value()
-            )
+            self._main_window.start_scheduler(self.sched_interval_spin.value())
         else:
             self._main_window.stop_scheduler()
 
@@ -401,14 +403,14 @@ class SettingsPage(QWidget):
         try:
             success = set_start_on_boot(checked)
             if not success:
-                # Revert checkbox if registry write failed
                 self.boot_chk.blockSignals(True)
                 self.boot_chk.setChecked(not checked)
                 self.boot_chk.blockSignals(False)
                 QMessageBox.warning(
-                    self, "Startup setting failed",
+                    self,
+                    "Startup setting failed",
                     "Could not update Windows startup registry. "
-                    "You may need to run NetDoctor as administrator."
+                    "You may need to run NetDoctor as administrator.",
                 )
         except Exception as exc:
             QMessageBox.warning(self, "Startup setting failed", str(exc))

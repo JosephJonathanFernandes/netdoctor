@@ -1,4 +1,4 @@
-"""Settings page: scrollable, structured preferences and database tools."""
+"""Settings page: scrollable, structured preferences with live persistence."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ class SettingsPage(QWidget):
         self._settings = settings
         self._main_window = None
         self._dark = True
+        self._syncing_ui = False
 
         self._build_ui()
         self._load_values()
@@ -69,7 +70,7 @@ class SettingsPage(QWidget):
         row = QHBoxLayout()
         row.setSpacing(12)
         lbl = QLabel(label_text)
-        lbl.setMinimumWidth(180)
+        lbl.setMinimumWidth(190)
         row.addWidget(lbl)
         row.addStretch()
         row.addWidget(control)
@@ -88,7 +89,7 @@ class SettingsPage(QWidget):
         header_col.setSpacing(2)
         title = QLabel("Settings")
         title.setObjectName("h1")
-        subtitle = QLabel("Appearance, monitoring, alerts, and database backups")
+        subtitle = QLabel("Appearance, monitoring, ISP plan targets, alerts, and backups")
         subtitle.setObjectName("muted")
         header_col.addWidget(title)
         header_col.addWidget(subtitle)
@@ -170,10 +171,26 @@ class SettingsPage(QWidget):
         ml.addWidget(self.boot_chk)
         root.addWidget(mon_card)
 
-        # 3. Speed Test & Automation card
+        # 3. Speed Test & ISP Plan card
         st_card, sl = self._make_section_card(
-            "Speed Test & Automation", "Speedtest.net endpoint and scheduled background checks"
+            "Speed Test & ISP Plan", "Expected plan targets, endpoint, and scheduled background checks"
         )
+        self.isp_dl_spin = QDoubleSpinBox()
+        self.isp_dl_spin.setRange(0.0, 10000.0)
+        self.isp_dl_spin.setSingleStep(10.0)
+        self.isp_dl_spin.setSuffix(" Mbps")
+        self.isp_dl_spin.setSpecialValueText("Disabled (0 Mbps)")
+        self.isp_dl_spin.setMinimumWidth(160)
+        sl.addLayout(self._make_row("Expected ISP download", self.isp_dl_spin))
+
+        self.isp_ul_spin = QDoubleSpinBox()
+        self.isp_ul_spin.setRange(0.0, 10000.0)
+        self.isp_ul_spin.setSingleStep(5.0)
+        self.isp_ul_spin.setSuffix(" Mbps")
+        self.isp_ul_spin.setSpecialValueText("Disabled (0 Mbps)")
+        self.isp_ul_spin.setMinimumWidth(160)
+        sl.addLayout(self._make_row("Expected ISP upload", self.isp_ul_spin))
+
         self.endpoint_combo = QComboBox()
         self.endpoint_combo.addItems(["speedtest.net (default)"])
         self.endpoint_combo.setEnabled(False)
@@ -243,6 +260,7 @@ class SettingsPage(QWidget):
         scroll.setWidget(scroll_host)
         outer.addWidget(scroll, 1)
 
+        # Wire all signals cleanly
         self.btn_apply_theme.clicked.connect(self._apply_theme)
         btn_open_db.clicked.connect(self._open_db_folder)
         btn_export_location.clicked.connect(self._open_export_location)
@@ -255,56 +273,104 @@ class SettingsPage(QWidget):
         self.high_contrast_chk.toggled.connect(lambda _: self._apply_theme())
         self.boot_chk.toggled.connect(self._on_boot_toggled)
 
+        # Live settings persistence
+        self.interval_spin.valueChanged.connect(self._on_interval_changed)
+        self.notify_chk.toggled.connect(self._on_notify_toggled)
+        self.tray_chk.toggled.connect(self._on_tray_toggled)
+        self.alert_latency_spin.valueChanged.connect(self._on_alert_latency_changed)
+        self.alert_jitter_spin.valueChanged.connect(self._on_alert_jitter_changed)
+        self.alert_loss_spin.valueChanged.connect(self._on_alert_loss_changed)
+        self.isp_dl_spin.valueChanged.connect(self._on_isp_dl_changed)
+        self.isp_ul_spin.valueChanged.connect(self._on_isp_ul_changed)
+
     def set_main_window(self, main_window) -> None:
         self._main_window = main_window
 
+    def _apply_model_to_widgets(self, model) -> None:
+        self._syncing_ui = True
+        try:
+            self.theme_combo.setCurrentIndex(0 if model.appearance.theme == "dark" else 1)
+            self.interval_spin.setValue(model.monitoring.interval_seconds)
+            self.notify_chk.setChecked(model.monitoring.notifications_enabled)
+            self.tray_chk.setChecked(model.monitoring.minimize_to_tray)
+            self.boot_chk.setChecked(model.monitoring.start_on_boot)
+            self.alert_latency_spin.setValue(model.alerts.latency_ms)
+            self.alert_jitter_spin.setValue(model.alerts.jitter_ms)
+            self.alert_loss_spin.setValue(model.alerts.packet_loss_percent)
+            self.auto_run_chk.setChecked(model.speedtest.auto_run)
+            self.isp_dl_spin.setValue(model.speedtest.isp_plan_download_mbps)
+            self.isp_ul_spin.setValue(model.speedtest.isp_plan_upload_mbps)
+            lang_code = model.appearance.language
+            for i in range(self.language_combo.count()):
+                if self.language_combo.itemData(i) == lang_code:
+                    self.language_combo.setCurrentIndex(i)
+                    break
+            self.high_contrast_chk.setChecked(model.appearance.high_contrast)
+        finally:
+            self._syncing_ui = False
+
     def _load_values(self) -> None:
         m = self._settings.model
-        self.theme_combo.setCurrentIndex(0 if m.appearance.theme == "dark" else 1)
-        self.interval_spin.setValue(m.monitoring.interval_seconds)
-        self.notify_chk.setChecked(m.monitoring.notifications_enabled)
-        self.tray_chk.setChecked(m.monitoring.minimize_to_tray)
-        self.boot_chk.setChecked(m.monitoring.start_on_boot)
+        self._apply_model_to_widgets(m)
+        self._syncing_ui = True
         try:
-            from app.utils.platform_info import is_start_on_boot_enabled
-            registry_state = is_start_on_boot_enabled()
-            if registry_state != m.monitoring.start_on_boot:
-                self.boot_chk.setChecked(registry_state)
-                m.monitoring.start_on_boot = registry_state
-                self._settings.sync()
-        except Exception:
-            pass
-        self.alert_latency_spin.setValue(m.alerts.latency_ms)
-        self.alert_jitter_spin.setValue(m.alerts.jitter_ms)
-        self.alert_loss_spin.setValue(m.alerts.packet_loss_percent)
-        self.auto_run_chk.setChecked(m.speedtest.auto_run)
-        self.sched_interval_spin.setValue(60.0)
-        lang_code = m.appearance.language
-        for i in range(self.language_combo.count()):
-            if self.language_combo.itemData(i) == lang_code:
-                self.language_combo.setCurrentIndex(i)
-                break
-        self.high_contrast_chk.setChecked(m.appearance.high_contrast)
+            self.sched_interval_spin.setValue(60.0)
+            try:
+                from app.utils.platform_info import is_start_on_boot_enabled
+                registry_state = is_start_on_boot_enabled()
+                if registry_state != m.monitoring.start_on_boot:
+                    self.boot_chk.setChecked(registry_state)
+                    m.monitoring.start_on_boot = registry_state
+                    self._settings.sync()
+            except Exception:
+                pass
+        finally:
+            self._syncing_ui = False
 
     def _on_settings_changed(self, model) -> None:
         """Refresh UI when settings change from elsewhere."""
-        self.theme_combo.setCurrentIndex(0 if model.appearance.theme == "dark" else 1)
-        self.interval_spin.setValue(model.monitoring.interval_seconds)
-        self.notify_chk.setChecked(model.monitoring.notifications_enabled)
-        self.tray_chk.setChecked(model.monitoring.minimize_to_tray)
-        self.boot_chk.setChecked(model.monitoring.start_on_boot)
-        self.alert_latency_spin.setValue(model.alerts.latency_ms)
-        self.alert_jitter_spin.setValue(model.alerts.jitter_ms)
-        self.alert_loss_spin.setValue(model.alerts.packet_loss_percent)
-        self.auto_run_chk.setChecked(model.speedtest.auto_run)
-        lang_code = model.appearance.language
-        for i in range(self.language_combo.count()):
-            if self.language_combo.itemData(i) == lang_code:
-                self.language_combo.setCurrentIndex(i)
-                break
-        self.high_contrast_chk.setChecked(model.appearance.high_contrast)
+        if not self._syncing_ui:
+            self._apply_model_to_widgets(model)
+
+    def _on_interval_changed(self, val: float) -> None:
+        if not self._syncing_ui:
+            self._settings.monitoring_interval = val
+
+    def _on_notify_toggled(self, checked: bool) -> None:
+        if not self._syncing_ui:
+            self._settings.notifications_enabled = checked
+
+    def _on_tray_toggled(self, checked: bool) -> None:
+        if not self._syncing_ui:
+            self._settings.minimize_to_tray = checked
+
+    def _on_alert_latency_changed(self, val: float) -> None:
+        if not self._syncing_ui:
+            self._settings.alert_latency_ms = val
+
+    def _on_alert_jitter_changed(self, val: float) -> None:
+        if not self._syncing_ui:
+            self._settings.alert_jitter_ms = val
+
+    def _on_alert_loss_changed(self, val: float) -> None:
+        if not self._syncing_ui:
+            self._settings.alert_packet_loss_percent = val
+
+    def _on_isp_dl_changed(self, val: float) -> None:
+        if not self._syncing_ui:
+            self._settings.isp_plan_download_mbps = val
+            if self._main_window is not None and "dashboard" in self._main_window._pages:
+                self._main_window._pages["dashboard"].refresh()
+
+    def _on_isp_ul_changed(self, val: float) -> None:
+        if not self._syncing_ui:
+            self._settings.isp_plan_upload_mbps = val
+            if self._main_window is not None and "dashboard" in self._main_window._pages:
+                self._main_window._pages["dashboard"].refresh()
 
     def _apply_theme(self) -> None:
+        if self._syncing_ui:
+            return
         dark = self.theme_combo.currentIndex() == 0
         high_contrast = self.high_contrast_chk.isChecked()
         self._dark = dark
@@ -374,7 +440,7 @@ class SettingsPage(QWidget):
                 QMessageBox.critical(self, "Restore failed", str(exc))
 
     def _on_auto_run_toggled(self, checked: bool) -> None:
-        if self._main_window is None:
+        if self._syncing_ui or self._main_window is None:
             return
         self._settings.speedtest_auto_run = checked
         if checked:
@@ -383,14 +449,14 @@ class SettingsPage(QWidget):
             self._main_window.stop_scheduler()
 
     def _on_sched_interval_changed(self, value: float) -> None:
-        if self._main_window is None:
+        if self._syncing_ui or self._main_window is None:
             return
         self._settings.speedtest_auto_run = self.auto_run_chk.isChecked()
         if self.auto_run_chk.isChecked():
             self._main_window.start_scheduler(value)
 
     def _on_language_changed(self, index: int) -> None:
-        if self._main_window is None:
+        if self._syncing_ui or self._main_window is None:
             return
         lang_code = self.language_combo.itemData(index)
         if lang_code:
@@ -400,6 +466,8 @@ class SettingsPage(QWidget):
 
     def _on_boot_toggled(self, checked: bool) -> None:
         """Enable/disable NetDoctor starting on Windows boot."""
+        if self._syncing_ui:
+            return
         try:
             success = set_start_on_boot(checked)
             if not success:

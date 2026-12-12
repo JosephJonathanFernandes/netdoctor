@@ -48,6 +48,9 @@ CREATE TABLE IF NOT EXISTS speed_tests (
     latency_ms REAL,
     jitter_ms REAL,
     packet_loss_percent REAL,
+    download_latency_ms REAL,
+    upload_latency_ms REAL,
+    bufferbloat_grade TEXT,
     server_name TEXT,
     server_sponsor TEXT,
     server_country TEXT,
@@ -82,7 +85,7 @@ CREATE INDEX IF NOT EXISTS idx_monitoring_samples_timestamp ON monitoring_sample
 CREATE INDEX IF NOT EXISTS idx_alerts_timestamp ON alerts(timestamp);
 """
 
-LATEST_SCHEMA_VERSION = 1
+LATEST_SCHEMA_VERSION = 2
 
 
 class Database:
@@ -122,8 +125,25 @@ class Database:
             raise DatabaseError(f"Schema initialization failed: {exc}") from exc
 
     def _migrate(self, current_version: int) -> None:
-        # Future migrations go here.
-        pass
+        if current_version < 2:
+            existing = {
+                row["name"]
+                for row in self.conn.execute("PRAGMA table_info(speed_tests)").fetchall()
+            }
+            additions = [
+                ("download_latency_ms", "REAL"),
+                ("upload_latency_ms", "REAL"),
+                ("bufferbloat_grade", "TEXT"),
+            ]
+            for col_name, col_type in additions:
+                if col_name not in existing:
+                    self.conn.execute(
+                        f"ALTER TABLE speed_tests ADD COLUMN {col_name} {col_type}"
+                    )
+            self.conn.execute(
+                "UPDATE schema_version SET version = ?",
+                (LATEST_SCHEMA_VERSION,),
+            )
 
     @contextmanager
     def cursor(self) -> Iterator[sqlite3.Cursor]:

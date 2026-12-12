@@ -125,3 +125,53 @@ def test_monitoring_repository(temp_db):
     samples = mrepo.fetch_recent()
     assert len(samples) == 1
     assert samples[0]["upload_bps"] == 500.0
+
+
+def test_schema_v1_migrates_to_v2(tmp_path):
+    import sqlite3
+
+    db_path = str(tmp_path / "legacy_v1.db")
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+        INSERT INTO schema_version (version) VALUES (1);
+        CREATE TABLE speed_tests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL,
+            timestamp_utc TEXT NOT NULL,
+            download_mbps REAL,
+            upload_mbps REAL,
+            latency_ms REAL,
+            jitter_ms REAL,
+            packet_loss_percent REAL,
+            server_name TEXT,
+            server_sponsor TEXT,
+            server_country TEXT,
+            server_host TEXT,
+            status TEXT NOT NULL DEFAULT 'completed',
+            error_message TEXT,
+            note TEXT
+        );
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database(db_path)
+    repo = SpeedTestRepository(db)
+    rid = repo.insert({
+        "timestamp_utc": "2026-01-01T12:00:00+00:00",
+        "download_mbps": 120.0,
+        "download_latency_ms": 22.5,
+        "upload_latency_ms": 28.0,
+        "bufferbloat_grade": "A",
+        "status": "completed",
+    })
+    rec = repo.fetch_by_id(rid)
+    assert rec is not None
+    assert rec["bufferbloat_grade"] == "A"
+    assert rec["download_latency_ms"] == 22.5
+    ver = db.conn.execute("SELECT version FROM schema_version").fetchone()[0]
+    assert ver == 2
+    db.close()

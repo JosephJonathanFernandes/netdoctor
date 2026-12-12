@@ -47,8 +47,8 @@ class TestCheckForUpdatesSync:
             mock_response = MagicMock()
             mock_response.status_code = 200
             mock_response.json.return_value = {
-                "tag_name": "v2.1.0",
-                "html_url": "https://github.com/org/repo/releases/tag/v2.1.0",
+                "tag_name": "v99.0.0",
+                "html_url": "https://github.com/org/repo/releases/tag/v99.0.0",
                 "assets": [],
                 "body": "Bug fixes",
                 "prerelease": False,
@@ -58,8 +58,8 @@ class TestCheckForUpdatesSync:
 
             result = check_for_updates_sync()
             assert result is not None
-            assert result.version == "2.1.0"
-            assert result.tag_name == "v2.1.0"
+            assert result.version == "99.0.0"
+            assert result.tag_name == "v99.0.0"
         finally:
             updater_mod.GITHUB_REPO = original
 

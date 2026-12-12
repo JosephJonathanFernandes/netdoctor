@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 APP_NAME = "NetDoctor"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 ORGANIZATION = "NetDoctor"
 APPLICATION = "NetDoctor"
 
@@ -18,7 +18,7 @@ DIAGNOSTIC_HOSTS = ["1.1.1.1", "8.8.8.8", "1.0.0.1"]
 DNS_HOSTS = ["one.one.one.one", "dns.google", "google.com"]
 
 # Speed test defaults
-SPEEDTEST_TIMEOUT = 60.0
+SPEEDTEST_TIMEOUT = 12.0
 CONNECTIVITY_TIMEOUT = 5.0
 
 # Health score weights (must sum to 100)

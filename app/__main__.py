@@ -10,7 +10,7 @@ from app.ui.main_window import MainWindow
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("NetDoctor")
-    app.setApplicationVersion("2.0.0")
+    app.setApplicationVersion("2.1.0")
     window = MainWindow()
     window.show()
     return app.exec()

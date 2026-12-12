@@ -6,6 +6,9 @@ consistent spacing, and theme-aware controls without visual clutter.
 
 from __future__ import annotations
 
+import ctypes
+import sys
+
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QFrame
 
@@ -438,6 +441,24 @@ def apply_theme(app: QApplication, dark: bool = True, high_contrast: bool = Fals
     palette.setColor(QPalette.Button, QColor(colors["surface_alt"]))
     palette.setColor(QPalette.ButtonText, QColor(colors["text"]))
     app.setPalette(palette)
+
+
+def apply_windows_titlebar_theme(widget, dark: bool) -> None:
+    """Apply native Windows 10/11 dark or light title bar via DWM."""
+    if sys.platform != "win32" or widget is None:
+        return
+    try:
+        hwnd = int(widget.winId())
+        value = ctypes.c_int(1 if dark else 0)
+        dwmapi = ctypes.windll.dwmapi
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 / Win10)
+            res = dwmapi.DwmSetWindowAttribute(
+                hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)
+            )
+            if res == 0:
+                break
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------- #

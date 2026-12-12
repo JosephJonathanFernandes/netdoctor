@@ -1,10 +1,10 @@
-"""Dashboard page: clean at-a-glance network health overview."""
+"""Dashboard page: at-a-glance network health, connection context, and readiness."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -17,17 +17,34 @@ from PySide6.QtWidgets import (
 
 from app.database.repository import SpeedTestRepository
 from app.services.health_score import HealthScoreService
+from app.services.network_insights import (
+    assess_activity_readiness,
+    compute_isp_plan_compliance,
+    get_local_network_summary,
+)
 from app.services.recommendations import RecommendationsEngine
 from app.ui.chart import MplCanvas
-from app.ui.theme import make_card, palette_dict, status_badge_color
-from app.ui.widgets import StatCard, StatusPill
+from app.ui.theme import make_card, make_flat_card, palette_dict, status_badge_color
+from app.ui.widgets import HealthRingWidget, StatCard, StatusPill
+from app.utils.settings import Settings
+
+
+class _NetworkContextWorker(QThread):
+    """Background worker to fetch local adapter info and public IP/ISP."""
+
+    loaded = Signal(dict)
+
+    def run(self) -> None:
+        summary = get_local_network_summary(fetch_public_ip=True)
+        self.loaded.emit(summary)
 
 
 class DashboardPage(QWidget):
     request_speed_test = None
 
-    def __init__(self, parent=None):
+    def __init__(self, settings: Settings | None = None, parent=None):
         super().__init__(parent)
+        self._settings = settings
         self._repo = SpeedTestRepository()
         self._health = HealthScoreService()
         self._engine = RecommendationsEngine()
@@ -36,14 +53,16 @@ class DashboardPage(QWidget):
         self._monitoring_active = False
         self._session_start = datetime.now(UTC)
         self._previous_score: int | None = None
+        self._ctx_worker: _NetworkContextWorker | None = None
 
         self._build_ui()
         self.refresh()
+        self._refresh_network_context()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 20)
-        root.setSpacing(18)
+        root.setSpacing(14)
 
         # Header with right-aligned status pill + primary action
         header = QHBoxLayout()
@@ -52,7 +71,7 @@ class DashboardPage(QWidget):
         header_col.setSpacing(2)
         title = QLabel("Dashboard")
         title.setObjectName("h1")
-        subtitle = QLabel("Network health, recent performance, and recommendations")
+        subtitle = QLabel("Network health, recent performance, and activity readiness")
         subtitle.setObjectName("muted")
         header_col.addWidget(title)
         header_col.addWidget(subtitle)
@@ -66,6 +85,30 @@ class DashboardPage(QWidget):
         header.addWidget(self.status_indicator)
         header.addWidget(self.run_btn)
         root.addLayout(header)
+
+        # Connection context strip (populated asynchronously)
+        ctx_card = make_flat_card()
+        ctx_layout = QHBoxLayout(ctx_card)
+        ctx_layout.setContentsMargins(16, 9, 16, 9)
+        ctx_layout.setSpacing(20)
+        self.ctx_iface = QLabel("Adapter: detecting…")
+        self.ctx_wifi = QLabel("Wi-Fi: —")
+        self.ctx_local_ip = QLabel("Local IP: —")
+        self.ctx_public_ip = QLabel("Public IP: checking…")
+        for lbl in (self.ctx_iface, self.ctx_wifi, self.ctx_local_ip, self.ctx_public_ip):
+            lbl.setObjectName("muted")
+            lbl.setStyleSheet("font-size: 12px; font-weight: 500;")
+        ctx_layout.addWidget(self.ctx_iface)
+        ctx_layout.addWidget(self.ctx_wifi)
+        ctx_layout.addWidget(self.ctx_local_ip)
+        ctx_layout.addWidget(self.ctx_public_ip)
+        ctx_layout.addStretch()
+        self.btn_refresh_ctx = QPushButton("Refresh")
+        self.btn_refresh_ctx.setCursor(Qt.PointingHandCursor)
+        self.btn_refresh_ctx.setToolTip("Refresh adapter, Wi-Fi signal, and public IP")
+        self.btn_refresh_ctx.clicked.connect(self._refresh_network_context)
+        ctx_layout.addWidget(self.btn_refresh_ctx)
+        root.addWidget(ctx_card)
 
         # Top KPI row
         stats = QGridLayout()
@@ -82,14 +125,14 @@ class DashboardPage(QWidget):
             stats.setColumnStretch(c, 1)
         root.addLayout(stats)
 
-        # Main 2-column body: left (Health + Recent Tests), right (Health Trend Chart)
+        # Main 2-column body: left (Health + Readiness + Recent Tests), right (Health Trend Chart)
         body = QHBoxLayout()
         body.setSpacing(16)
 
         left_col = QVBoxLayout()
         left_col.setSpacing(14)
 
-        # Health score card with compact session uptime in header
+        # Health score card
         self.health_card = make_card()
         health_layout = QVBoxLayout(self.health_card)
         health_layout.setContentsMargins(18, 16, 18, 16)
@@ -98,29 +141,57 @@ class DashboardPage(QWidget):
         health_hdr = QHBoxLayout()
         self.health_title = QLabel("Internet health score")
         self.health_title.setObjectName("h2")
+        self.bufferbloat_pill = StatusPill("", "neutral")
+        self.bufferbloat_pill.hide()
+        self.plan_pill = StatusPill("", "info")
+        self.plan_pill.hide()
         uptime_prefix = QLabel("Uptime")
         uptime_prefix.setObjectName("caption")
         self.uptime_value = QLabel("00:00:00")
         self.uptime_value.setObjectName("muted")
         self.uptime_value.setStyleSheet("font-size: 12px; font-weight: 600;")
         health_hdr.addWidget(self.health_title)
+        health_hdr.addSpacing(8)
+        health_hdr.addWidget(self.bufferbloat_pill)
+        health_hdr.addWidget(self.plan_pill)
         health_hdr.addStretch()
         health_hdr.addWidget(uptime_prefix)
         health_hdr.addWidget(self.uptime_value)
         health_layout.addLayout(health_hdr)
 
+        health_body = QHBoxLayout()
+        health_body.setSpacing(14)
+        self.health_ring = HealthRingWidget()
+        health_body.addWidget(self.health_ring, 0, Qt.AlignVCenter)
+
+        health_info_col = QVBoxLayout()
+        health_info_col.setSpacing(4)
         self.health_value = QLabel("n/a")
-        self.health_value.setStyleSheet("font-size: 32px; font-weight: 700;")
+        self.health_value.setStyleSheet("font-size: 26px; font-weight: 700;")
         self.health_message = QLabel("Run a speed test to compute your network health score.")
         self.health_message.setObjectName("muted")
         self.health_message.setWordWrap(True)
         self.health_recs = QLabel("")
         self.health_recs.setObjectName("muted")
         self.health_recs.setWordWrap(True)
-        self.health_recs.setStyleSheet("font-size: 12px; padding-top: 4px;")
-        health_layout.addWidget(self.health_value)
-        health_layout.addWidget(self.health_message)
-        health_layout.addWidget(self.health_recs)
+        self.health_recs.setStyleSheet("font-size: 12px; padding-top: 2px;")
+        health_info_col.addWidget(self.health_value)
+        health_info_col.addWidget(self.health_message)
+        health_info_col.addWidget(self.health_recs)
+        health_body.addLayout(health_info_col, 1)
+        health_layout.addLayout(health_body)
+
+        # Compact 4-pill activity readiness row
+        readiness_row = QHBoxLayout()
+        readiness_row.setContentsMargins(0, 4, 0, 0)
+        readiness_row.setSpacing(6)
+        self._readiness_pills: dict[str, StatusPill] = {}
+        for act in ("Gaming", "4K Streaming", "Video Calls", "Cloud & Work"):
+            pill = StatusPill(f"{act}: —", "neutral")
+            self._readiness_pills[act] = pill
+            readiness_row.addWidget(pill)
+        readiness_row.addStretch()
+        health_layout.addLayout(readiness_row)
         left_col.addWidget(self.health_card)
 
         # Recent speed tests card
@@ -161,10 +232,49 @@ class DashboardPage(QWidget):
 
         root.addLayout(body, 1)
 
-        # Uptime timer
         self._uptime_timer = QTimer(self)
         self._uptime_timer.timeout.connect(self._update_uptime)
         self._uptime_timer.start(1000)
+
+    def _refresh_network_context(self) -> None:
+        if self._ctx_worker is not None and self._ctx_worker.isRunning():
+            return
+        self._ctx_worker = _NetworkContextWorker(self)
+        self._ctx_worker.loaded.connect(self._on_context_loaded)
+        self._ctx_worker.start()
+
+    def _on_context_loaded(self, summary: dict) -> None:
+        iface = summary.get("active_interface") or "Disconnected"
+        speed = summary.get("link_speed_mbps")
+        self.ctx_iface.setText(f"Adapter: {iface}" + (f" ({speed} Mbps)" if speed else ""))
+
+        ssid = summary.get("wifi_ssid")
+        sig = summary.get("wifi_signal_percent")
+        if ssid and sig is not None:
+            self.ctx_wifi.setText(f"Wi-Fi: {ssid} ({sig}%)")
+            self.ctx_wifi.show()
+        elif ssid:
+            self.ctx_wifi.setText(f"Wi-Fi: {ssid}")
+            self.ctx_wifi.show()
+        elif summary.get("wifi_location_required") or any(
+            k in iface.lower() for k in ("wi-fi", "wifi", "wlan", "wireless")
+        ):
+            self.ctx_wifi.setText("Wi-Fi: Connected (Location off)")
+        else:
+            self.ctx_wifi.setText("Link: Wired / No Wi-Fi")
+
+        local_ip = summary.get("local_ip") or "n/a"
+        gw = summary.get("gateway")
+        self.ctx_local_ip.setText(f"Local IP: {local_ip}" + (f" (GW {gw})" if gw else ""))
+
+        pub = summary.get("public_ip")
+        isp = summary.get("isp")
+        if pub and isp:
+            self.ctx_public_ip.setText(f"Public: {pub} • {isp}")
+        elif pub:
+            self.ctx_public_ip.setText(f"Public IP: {pub}")
+        else:
+            self.ctx_public_ip.setText("Public IP: unavailable")
 
     def set_run_handler(self, handler) -> None:
         self.run_btn.clicked.connect(handler)
@@ -219,10 +329,15 @@ class DashboardPage(QWidget):
     def _update_health(self) -> None:
         latest = self._repo.latest()
         if not latest:
+            self.health_ring.set_score(None)
             self.health_value.setText("n/a")
             self.health_message.setText("Run a speed test to compute your network health score.")
             self.health_recs.setText("")
             self.health_recs.hide()
+            self.bufferbloat_pill.hide()
+            self.plan_pill.hide()
+            for act, pill in self._readiness_pills.items():
+                pill.set_status(f"{act}: —", "neutral", self._dark, self._high_contrast)
             return
 
         score = self._health.compute(
@@ -232,13 +347,59 @@ class DashboardPage(QWidget):
             download_mbps=latest.get("download_mbps"),
             upload_mbps=latest.get("upload_mbps"),
             previous_score=self._previous_score,
+            store=False,
         )
         if score.complete and score.score is not None:
+            self.health_ring.set_score(score.score)
             self.health_value.setText(f"{score.score} / 100")
             self._previous_score = score.score
         else:
+            self.health_ring.set_score(None)
             self.health_value.setText("Incomplete")
         self.health_message.setText(score.message)
+
+        grade = latest.get("bufferbloat_grade")
+        if grade:
+            b_var = "success" if grade in ("A+", "A") else ("warning" if grade in ("B", "C") else "error")
+            self.bufferbloat_pill.set_status(f"Bufferbloat: {grade}", b_var, self._dark, self._high_contrast)
+            self.bufferbloat_pill.show()
+        else:
+            self.bufferbloat_pill.hide()
+
+        # Activity readiness pills
+        ratings = assess_activity_readiness(
+            download_mbps=latest.get("download_mbps"),
+            upload_mbps=latest.get("upload_mbps"),
+            latency_ms=latest.get("latency_ms"),
+            jitter_ms=latest.get("jitter_ms"),
+            packet_loss_percent=latest.get("packet_loss_percent"),
+        )
+        for rating in ratings:
+            pill = self._readiness_pills.get(rating.activity)
+            if pill is not None:
+                pill.set_status(
+                    f"{rating.activity}: {rating.status}",
+                    rating.variant,
+                    self._dark,
+                    self._high_contrast,
+                )
+                pill.setToolTip(rating.detail)
+
+        # ISP plan compliance pill
+        if self._settings is not None:
+            comp = compute_isp_plan_compliance(
+                download_mbps=latest.get("download_mbps"),
+                upload_mbps=latest.get("upload_mbps"),
+                plan_download_mbps=self._settings.isp_plan_download_mbps,
+                plan_upload_mbps=self._settings.isp_plan_upload_mbps,
+            )
+            if comp["configured"] and comp["summary"]:
+                dl_pct = comp["download_pct"]
+                variant = "success" if (dl_pct is None or dl_pct >= 80) else ("warning" if dl_pct >= 50 else "error")
+                self.plan_pill.set_status(comp["summary"], variant, self._dark, self._high_contrast)
+                self.plan_pill.show()
+            else:
+                self.plan_pill.hide()
 
         recs = self._engine.build(
             latency_ms=latest.get("latency_ms"),
@@ -315,10 +476,22 @@ class DashboardPage(QWidget):
             self.history_list.addWidget(row_frame)
 
     def _refresh_chart(self) -> None:
-        """Plot health score trend from stored history."""
+        """Plot health score trend computed from persisted SQLite history."""
         colors = palette_dict(self._dark, self._high_contrast)
-        history = self._health.get_history()
-        scores = [r.score for r in history if r.complete and r.score is not None]
+        records = self._repo.recent_series(limit=30)
+        scores: list[int] = []
+        for rec in records:
+            res = self._health.compute(
+                latency_ms=rec.get("latency_ms"),
+                jitter_ms=rec.get("jitter_ms"),
+                packet_loss_percent=rec.get("packet_loss_percent"),
+                download_mbps=rec.get("download_mbps"),
+                upload_mbps=rec.get("upload_mbps"),
+                store=False,
+            )
+            if res.complete and res.score is not None:
+                scores.append(res.score)
+
         if scores:
             xs = list(range(len(scores)))
             self.chart.plot_line(
@@ -346,6 +519,11 @@ class DashboardPage(QWidget):
         for card in (self.card_status, self.card_download, self.card_upload, self.card_latency):
             card.apply_theme(dark, high_contrast)
         self.status_indicator.apply_theme(dark, high_contrast)
+        self.health_ring.set_theme(dark, high_contrast)
+        self.bufferbloat_pill.apply_theme(dark, high_contrast)
+        self.plan_pill.apply_theme(dark, high_contrast)
+        for pill in self._readiness_pills.values():
+            pill.apply_theme(dark, high_contrast)
         self.chart.set_theme(dark, high_contrast)
         self._refresh_chart()
         self._update_history()

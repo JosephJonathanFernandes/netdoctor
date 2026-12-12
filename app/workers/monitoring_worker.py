@@ -28,13 +28,20 @@ class MonitoringWorker(QThread):
     Runs in a background thread. Emits one ``sample`` signal per interval.
     """
 
-    def __init__(self, interval_seconds: float = 2.0, parent=None):
+    def __init__(
+        self,
+        interval_seconds: float = 2.0,
+        interface_name: str | None = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self.interval_seconds = max(0.5, float(interval_seconds))
+        self.interface_name = interface_name or None
         self.signals = MonitoringSignals()
         self._running = False
         self._last_counters: dict | None = None
         self._last_time: float | None = None
+        self._outage_count = 0
 
     def stop(self) -> None:
         self._running = False
@@ -66,9 +73,14 @@ class MonitoringWorker(QThread):
             logger.exception("Failed to read psutil network counters")
             return None
 
+        if self.interface_name and self.interface_name in counters:
+            selected = {self.interface_name: counters[self.interface_name]}
+        else:
+            selected = counters
+
         now = time.time()
-        total_sent = sum(c.bytes_sent for c in counters.values())
-        total_recv = sum(c.bytes_recv for c in counters.values())
+        total_sent = sum(c.bytes_sent for c in selected.values())
+        total_recv = sum(c.bytes_recv for c in selected.values())
 
         sample: dict = {
             "timestamp": now,
@@ -77,18 +89,23 @@ class MonitoringWorker(QThread):
             "upload_bps": None,
             "download_bps": None,
             "latency_ms": None,
-            "interface_count": len(counters),
+            "interface_count": len(selected),
+            "outage_count": self._outage_count,
         }
 
         if self._last_counters is not None and self._last_time is not None:
             elapsed = now - self._last_time
             if elapsed > 0:
-                sample["upload_bps"] = (total_sent - self._last_counters["sent"]) / elapsed
-                sample["download_bps"] = (total_recv - self._last_counters["recv"]) / elapsed
+                sample["upload_bps"] = max(0.0, (total_sent - self._last_counters["sent"]) / elapsed)
+                sample["download_bps"] = max(0.0, (total_recv - self._last_counters["recv"]) / elapsed)
 
         try:
             ping = ping_host("1.1.1.1", count=1, timeout=1.5)
-            sample["latency_ms"] = ping.get("avg_ms")
+            lat = ping.get("avg_ms")
+            sample["latency_ms"] = lat
+            if lat is None:
+                self._outage_count += 1
+            sample["outage_count"] = self._outage_count
         except Exception:
             sample["latency_ms"] = None
 

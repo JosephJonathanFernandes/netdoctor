@@ -12,9 +12,11 @@ import socket
 
 from app.config import DIAGNOSTIC_HOSTS, DNS_HOSTS
 from app.exceptions import DiagnosticError
+from app.services.network_insights import check_ipv6_connectivity, detect_vpn_and_proxy
 from app.utils.logging import get_logger
 from app.utils.platform_info import (
     check_port,
+    discover_path_mtu,
     get_default_gateway,
     get_network_interfaces,
     get_wifi_info,
@@ -34,16 +36,19 @@ class DiagnosticsService:
         logger.info("Starting full diagnostics suite")
         findings = []
         try:
+            base_ping = ping_host(DIAGNOSTIC_HOSTS[0], count=8, timeout=3.0)
             findings.append(self._check_internet_reachability())
             findings.append(self._check_default_gateway())
             findings.append(self._check_dns_resolution())
-            findings.append(self._check_latency())
-            findings.append(self._check_jitter())
-            findings.append(self._check_packet_loss())
+            findings.append(self._check_latency(base_ping))
+            findings.append(self._check_jitter(base_ping))
+            findings.append(self._check_packet_loss(base_ping))
             findings.append(self._check_traceroute())
             findings.append(self._check_port_443())
             findings.append(self._check_network_interfaces())
             findings.append(self._check_wifi())
+            findings.append(self._check_vpn_and_ipv6())
+            findings.append(self._check_path_mtu())
         except Exception as exc:
             logger.exception("Diagnostics suite failed unexpectedly")
             raise DiagnosticError(f"Diagnostics failed: {exc}") from exc
@@ -141,8 +146,8 @@ class DiagnosticsService:
             "possible_causes": possible_causes,
         }
 
-    def _check_latency(self) -> dict:
-        ping = ping_host(DIAGNOSTIC_HOSTS[0], count=4, timeout=5.0)
+    def _check_latency(self, ping_res: dict | None = None) -> dict:
+        ping = ping_res if ping_res is not None else ping_host(DIAGNOSTIC_HOSTS[0], count=4, timeout=5.0)
         observations = []
         possible_causes = []
         if ping["success"]:
@@ -172,8 +177,8 @@ class DiagnosticsService:
             "avg_ms": ping.get("avg_ms"),
         }
 
-    def _check_jitter(self) -> dict:
-        ping = ping_host(DIAGNOSTIC_HOSTS[0], count=10, timeout=5.0)
+    def _check_jitter(self, ping_res: dict | None = None) -> dict:
+        ping = ping_res if ping_res is not None else ping_host(DIAGNOSTIC_HOSTS[0], count=10, timeout=5.0)
         observations = []
         possible_causes = []
         if ping["success"] and ping.get("jitter_ms") is not None:
@@ -201,8 +206,8 @@ class DiagnosticsService:
             "jitter_ms": ping.get("jitter_ms"),
         }
 
-    def _check_packet_loss(self) -> dict:
-        ping = ping_host(DIAGNOSTIC_HOSTS[0], count=10, timeout=5.0)
+    def _check_packet_loss(self, ping_res: dict | None = None) -> dict:
+        ping = ping_res if ping_res is not None else ping_host(DIAGNOSTIC_HOSTS[0], count=10, timeout=5.0)
         observations = []
         possible_causes = []
         if ping["success"]:
@@ -329,14 +334,22 @@ class DiagnosticsService:
         info = get_wifi_info()
         if not info["available"]:
             observations.append(info.get("error") or "Wi-Fi information unavailable.")
-            observations.append(
-                "Wi-Fi signal information is unavailable for this network interface."
-            )
-            possible_causes.append(
-                "The active interface may be wired Ethernet, or the Wi-Fi "
-                "adapter does not expose signal info through netsh."
-            )
-            status = "fail"
+            if info.get("location_permission_required"):
+                status = "warn"
+                possible_causes.append(
+                    "Windows 11 restricts Wi-Fi SSID/signal details unless Location "
+                    "Services are enabled (Settings -> Privacy & security -> Location) "
+                    "or the app runs as Administrator."
+                )
+            else:
+                observations.append(
+                    "Wi-Fi signal information is unavailable for this network interface."
+                )
+                possible_causes.append(
+                    "The active interface may be wired Ethernet, or the Wi-Fi "
+                    "adapter does not expose signal info through netsh."
+                )
+                status = "fail"
         else:
             status = "pass"
             observations.append(f"Wi-Fi SSID: {info['ssid']}")
@@ -354,6 +367,58 @@ class DiagnosticsService:
         return {
             "category": "wifi",
             "title": "Wi-Fi connection",
+            "status": status,
+            "observations": observations,
+            "possible_causes": possible_causes,
+        }
+
+    def _check_vpn_and_ipv6(self) -> dict:
+        observations = []
+        possible_causes = []
+        status = "pass"
+
+        vp = detect_vpn_and_proxy()
+        if vp["vpn_active"]:
+            status = "warn"
+            observations.append(f"Active VPN adapter(s): {', '.join(vp['vpn_interfaces'])}")
+            possible_causes.append("An active VPN tunnel can increase latency and reduce measured speed-test throughput.")
+        else:
+            observations.append("No active VPN tunnel detected.")
+
+        if vp["proxy_active"]:
+            status = "warn"
+            observations.append(f"System proxy configured: {', '.join(vp['proxies'].keys())}")
+            possible_causes.append("A system proxy may route traffic indirectly.")
+
+        ipv6_ok = check_ipv6_connectivity(timeout=2.0)
+        observations.append("IPv6 internet connectivity: reachable" if ipv6_ok else "IPv6 internet connectivity: not detected (IPv4 only)")
+
+        return {
+            "category": "vpn_ipv6",
+            "title": "VPN, proxy & IPv6 dual-stack",
+            "status": status,
+            "observations": observations,
+            "possible_causes": possible_causes,
+        }
+
+    def _check_path_mtu(self) -> dict:
+        mtu_res = discover_path_mtu("1.1.1.1")
+        observations = [mtu_res.get("message") or "Path MTU check completed."]
+        possible_causes = []
+        mtu = mtu_res.get("mtu")
+        if mtu is None:
+            status = "warn"
+            possible_causes.append("ICMP fragmentation probe was blocked or timed out.")
+        elif mtu >= 1492:
+            status = "pass"
+        else:
+            status = "warn"
+            possible_causes.append(
+                f"Lower Path MTU ({mtu} bytes) may indicate VPN tunnel overhead or PPPoE fragmentation."
+            )
+        return {
+            "category": "mtu",
+            "title": "Path MTU",
             "status": status,
             "observations": observations,
             "possible_causes": possible_causes,

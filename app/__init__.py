@@ -7,7 +7,7 @@ and network health monitoring.
 :license: MIT, see LICENSE for more details.
 """
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 __author__ = "Joseph Jonathan Fernandes"
 __email__ = "joseph@example.com"
 __license__ = "MIT"

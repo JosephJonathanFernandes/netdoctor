@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
@@ -319,17 +319,30 @@ class StatusPill(QLabel):
 
 
 class SpeedGaugeWidget(QWidget):
-    """Clean 240-degree radial arc gauge for speed-test progress and result."""
+    """Clean 240-degree radial arc gauge with smooth progress animation."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._progress = 0.0  # 0.0 .. 1.0
+        self._target_progress = 0.0
         self._value_text = "—"
         self._unit_text = "Mbps"
         self._subtitle = "Ready to test"
         self._dark = True
         self._high_contrast = False
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(16)
+        self._anim_timer.timeout.connect(self._step_animation)
         self.setMinimumSize(210, 175)
+
+    def _step_animation(self) -> None:
+        diff = self._target_progress - self._progress
+        if abs(diff) <= 0.005:
+            self._progress = self._target_progress
+            self._anim_timer.stop()
+        else:
+            self._progress += diff * 0.22
+        self.update()
 
     def set_state(
         self,
@@ -338,10 +351,15 @@ class SpeedGaugeWidget(QWidget):
         unit_text: str = "Mbps",
         subtitle: str = "",
     ) -> None:
-        self._progress = max(0.0, min(1.0, float(progress)))
+        self._target_progress = max(0.0, min(1.0, float(progress)))
         self._value_text = value_text
         self._unit_text = unit_text
         self._subtitle = subtitle
+        if abs(self._target_progress - self._progress) > 0.005:
+            if not self._anim_timer.isActive():
+                self._anim_timer.start()
+        else:
+            self._progress = self._target_progress
         self.update()
 
     def set_theme(self, dark: bool, high_contrast: bool = False) -> None:
@@ -410,4 +428,71 @@ class SpeedGaugeWidget(QWidget):
                 self._subtitle,
             )
 
+        painter.end()
+
+
+class HealthRingWidget(QWidget):
+    """Compact circular progress ring displaying a 0-100 health score."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._score: int | None = None
+        self._dark = True
+        self._high_contrast = False
+        self.setFixedSize(86, 86)
+
+    def set_score(self, score: int | None) -> None:
+        self._score = None if score is None else max(0, min(100, int(score)))
+        self.update()
+
+    def set_theme(self, dark: bool, high_contrast: bool = False) -> None:
+        self._dark = dark
+        self._high_contrast = high_contrast
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        colors = palette_dict(self._dark, self._high_contrast)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        rect = QRectF(8, 8, self.width() - 16, self.height() - 16)
+        track_pen = QPen(QColor(colors["surface_alt"]), 7, Qt.SolidLine, Qt.RoundCap)
+        painter.setPen(track_pen)
+        painter.drawArc(rect, 0, 360 * 16)
+
+        if self._score is not None:
+            if self._score >= 80:
+                ring_color = colors["success"]
+            elif self._score >= 60:
+                ring_color = colors["accent"]
+            elif self._score >= 40:
+                ring_color = colors["warning"]
+            else:
+                ring_color = colors["error"]
+            arc_pen = QPen(QColor(ring_color), 7, Qt.SolidLine, Qt.RoundCap)
+            painter.setPen(arc_pen)
+            span = -int(round(360 * 16 * (self._score / 100.0)))
+            painter.drawArc(rect, 90 * 16, span)
+
+        painter.setPen(QColor(colors["text"]))
+        val_font = QFont(self.font())
+        val_font.setPointSize(16)
+        val_font.setBold(True)
+        painter.setFont(val_font)
+        painter.drawText(
+            QRectF(0, 18, self.width(), 32),
+            Qt.AlignCenter,
+            str(self._score) if self._score is not None else "—",
+        )
+
+        painter.setPen(QColor(colors["text_muted"]))
+        sub_font = QFont(self.font())
+        sub_font.setPointSize(8)
+        sub_font.setBold(True)
+        painter.setFont(sub_font)
+        painter.drawText(
+            QRectF(0, 48, self.width(), 18),
+            Qt.AlignCenter,
+            "/ 100" if self._score is not None else "N/A",
+        )
         painter.end()

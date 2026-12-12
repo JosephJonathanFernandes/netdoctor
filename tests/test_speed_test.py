@@ -10,6 +10,7 @@ from app.services.speed_test import (
     SpeedTestResult,
     SpeedTestService,
     check_connectivity,
+    compute_bufferbloat_grade,
     format_result_for_display,
 )
 
@@ -208,3 +209,30 @@ class TestSpeedTestService:
         result = svc.run()
         assert result.status == "completed"
         assert svc.is_cancelled() is False
+
+
+class TestBufferbloatGrading:
+    def test_grade_tiers(self):
+        assert compute_bufferbloat_grade(20.0, 22.0, 23.0) == "A+"
+        assert compute_bufferbloat_grade(20.0, 35.0, 40.0) == "A"
+        assert compute_bufferbloat_grade(20.0, 65.0, 50.0) == "B"
+        assert compute_bufferbloat_grade(20.0, 140.0, 80.0) == "C"
+        assert compute_bufferbloat_grade(20.0, 300.0, 220.0) == "D"
+        assert compute_bufferbloat_grade(20.0, 500.0, 100.0) == "F"
+        assert compute_bufferbloat_grade(None, 30.0, 30.0) is None
+        assert compute_bufferbloat_grade(20.0, None, None) is None
+
+    def test_format_result_includes_bufferbloat(self):
+        res = SpeedTestResult(
+            status="completed",
+            download_mbps=100.0,
+            upload_mbps=50.0,
+            latency_ms=15.0,
+            download_latency_ms=28.0,
+            upload_latency_ms=32.0,
+            bufferbloat_grade="A",
+        )
+        disp = format_result_for_display(res)
+        assert disp["bufferbloat_grade"] == "A"
+        assert disp["download_latency"] == "28.0 ms"
+        assert disp["upload_latency"] == "32.0 ms"

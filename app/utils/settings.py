@@ -51,6 +51,8 @@ class SpeedTestSettings(BaseModel):
     endpoint: str = "speedtest.net (default)"
     auto_run: bool = False
     favorite_server: str = ""
+    isp_plan_download_mbps: float = Field(default=0.0, ge=0.0)
+    isp_plan_upload_mbps: float = Field(default=0.0, ge=0.0)
 
 
 class AppSettings(BaseModel):
@@ -125,6 +127,14 @@ class Settings:
                 "favorite_server": self._qt.value(
                     "speedtest/favorite_server", ""
                 ),
+                "isp_plan_download_mbps": max(
+                    0.0,
+                    float(self._qt.value("speedtest/isp_plan_download_mbps", 0.0)),
+                ),
+                "isp_plan_upload_mbps": max(
+                    0.0,
+                    float(self._qt.value("speedtest/isp_plan_upload_mbps", 0.0)),
+                ),
             },
             "db_export_dir": self._qt.value("db_export_dir", ""),
             "window_geometry": self._qt.value("window_geometry", None),
@@ -163,6 +173,12 @@ class Settings:
         self._qt.setValue("speedtest/endpoint", m.speedtest.endpoint)
         self._qt.setValue("speedtest/auto_run", m.speedtest.auto_run)
         self._qt.setValue("speedtest/favorite_server", m.speedtest.favorite_server)
+        self._qt.setValue(
+            "speedtest/isp_plan_download_mbps", m.speedtest.isp_plan_download_mbps
+        )
+        self._qt.setValue(
+            "speedtest/isp_plan_upload_mbps", m.speedtest.isp_plan_upload_mbps
+        )
         self._qt.setValue("db_export_dir", m.db_export_dir)
         if m.window_geometry is not None:
             self._qt.setValue("window_geometry", m.window_geometry)
@@ -304,6 +320,26 @@ class Settings:
     @speedtest_auto_run.setter
     def speedtest_auto_run(self, value: bool) -> None:
         self._model.speedtest.auto_run = bool(value)
+        self._save()
+        self._notify()
+
+    @property
+    def isp_plan_download_mbps(self) -> float:
+        return self._model.speedtest.isp_plan_download_mbps
+
+    @isp_plan_download_mbps.setter
+    def isp_plan_download_mbps(self, value: float) -> None:
+        self._model.speedtest.isp_plan_download_mbps = max(0.0, float(value))
+        self._save()
+        self._notify()
+
+    @property
+    def isp_plan_upload_mbps(self) -> float:
+        return self._model.speedtest.isp_plan_upload_mbps
+
+    @isp_plan_upload_mbps.setter
+    def isp_plan_upload_mbps(self, value: float) -> None:
+        self._model.speedtest.isp_plan_upload_mbps = max(0.0, float(value))
         self._save()
         self._notify()
 

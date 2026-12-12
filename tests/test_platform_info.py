@@ -4,7 +4,14 @@ from unittest.mock import MagicMock, patch
 
 import subprocess
 
-from app.utils.platform_info import ping_host, resolve_host
+from app.utils.platform_info import (
+    get_wifi_info,
+    parse_default_gateway_ipconfig,
+    parse_default_gateway_route,
+    parse_tracert_output,
+    ping_host,
+    resolve_host,
+)
 
 
 class TestPingHost:
@@ -78,3 +85,63 @@ class TestResolveHost:
             result = resolve_host("nonexistent.invalid")
         assert result["success"] is False
         assert result["error"] is not None
+
+
+class TestGatewayAndTracerouteAndWifi:
+    def test_parse_default_gateway_ipconfig_dual_stack_multiline(self):
+        sample = (
+            "\r\nWindows IP Configuration\r\n\r\n"
+            "Ethernet adapter Ethernet 3:\r\n"
+            "   IPv4 Address. . . . . . . . . . . : 192.168.56.1\r\n"
+            "   Default Gateway . . . . . . . . . : \r\n\r\n"
+            "Wireless LAN adapter Wi-Fi:\r\n"
+            "   IPv4 Address. . . . . . . . . . . : 10.163.188.165\r\n"
+            "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\r\n"
+            "   Default Gateway . . . . . . . . . : fe80::e493:71ff:fe48:e35c%10\r\n"
+            "                                       10.163.188.2\r\n"
+        )
+        assert parse_default_gateway_ipconfig(sample) == "10.163.188.2"
+
+    def test_parse_default_gateway_route_lowest_metric(self):
+        sample = (
+            "IPv4 Route Table\r\n"
+            "Active Routes:\r\n"
+            "Network Destination        Netmask          Gateway       Interface  Metric\r\n"
+            "          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.50     55\r\n"
+            "          0.0.0.0          0.0.0.0     10.163.188.2   10.163.188.165     35\r\n"
+        )
+        assert parse_default_gateway_route(sample) == "10.163.188.2"
+
+    def test_parse_tracert_output_mixed_hops(self):
+        sample = (
+            "\r\nTracing route to 1.1.1.1 over a maximum of 12 hops\r\n\r\n"
+            "  1     5 ms     3 ms    <1 ms  10.163.188.2 \r\n"
+            "  2     *        *        *     Request timed out.\r\n"
+            "  3    90 ms     *      176 ms  edge.isp.example [182.79.223.13] \r\n"
+            " 10   104 ms   101 ms   101 ms  1.1.1.1 \r\n"
+        )
+        hops = parse_tracert_output(sample)
+        assert len(hops) == 4
+        assert hops[0] == {"hop": 1, "rtt_ms": [5.0, 3.0, 0.5], "host": None, "ip": "10.163.188.2"}
+        assert hops[1] == {"hop": 2, "rtt_ms": [], "host": None, "ip": None}
+        assert hops[2] == {"hop": 3, "rtt_ms": [90.0, 176.0], "host": "edge.isp.example", "ip": "182.79.223.13"}
+        assert hops[3]["ip"] == "1.1.1.1"
+
+    def test_get_wifi_info_location_permission_error(self):
+        out = (
+            "There is 1 interface on the system:\n"
+            "Network shell commands need location permission to access WLAN information.\n"
+            "Here is the URI: ms-settings:privacy-location\n"
+        )
+        with (
+            patch("app.utils.platform_info.is_windows", return_value=True),
+            patch("app.utils.platform_info.which", return_value="netsh"),
+            patch(
+                "app.utils.platform_info.run_command",
+                return_value=subprocess.CompletedProcess(args=[], returncode=1, stdout=out, stderr=""),
+            ),
+        ):
+            info = get_wifi_info()
+        assert info["available"] is False
+        assert info["location_permission_required"] is True
+        assert "Location" in info["error"]

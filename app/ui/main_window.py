@@ -28,13 +28,15 @@ from app.services.report_export import ReportService
 from app.services.scheduler import SchedulerService
 from app.services.speed_test import SpeedTestResult, SpeedTestService
 from app.services.updater import UpdaterService
+from app.ui.command_palette import CommandPaletteDialog
 from app.ui.dashboard import DashboardPage
 from app.ui.diagnostics_page import DiagnosticsPage
 from app.ui.history_page import HistoryPage
+from app.ui.mini_hud import MiniSpeedHud
 from app.ui.monitor_page import MonitorPage
 from app.ui.settings_page import SettingsPage
 from app.ui.speed_test_page import SpeedTestPage
-from app.ui.theme import apply_theme, palette_dict
+from app.ui.theme import apply_theme, apply_windows_titlebar_theme, palette_dict
 from app.ui.widgets import make_vector_icon, make_vector_pixmap
 from app.utils.logging import configure_logging, get_logger
 from app.utils.settings import Settings
@@ -84,6 +86,7 @@ class MainWindow(QMainWindow):
 
         apply_theme(QApplication.instance(), dark=self._dark, high_contrast=self._settings.high_contrast)
         self.apply_theme_to_pages(self._dark, self._settings.high_contrast)
+        apply_windows_titlebar_theme(self, self._dark)
         self.setWindowIcon(self._create_app_icon())
         self.statusBar().showMessage(self.tr("Ready"))
         logger.info("Main window initialized")
@@ -127,6 +130,14 @@ class MainWindow(QMainWindow):
         sep.setFrameShape(QFrame.HLine)
         sidebar_layout.addWidget(sep)
         sidebar_layout.addSpacing(8)
+
+        self.btn_command_palette = QPushButton("Quick Actions   Ctrl+K")
+        self.btn_command_palette.setObjectName("ghost")
+        self.btn_command_palette.setCursor(Qt.PointingHandCursor)
+        self.btn_command_palette.setToolTip("Open command palette (Ctrl+K)")
+        self.btn_command_palette.clicked.connect(self.open_command_palette)
+        sidebar_layout.addWidget(self.btn_command_palette)
+        sidebar_layout.addSpacing(6)
 
         self._nav_buttons = []
         self._nav_icon_keys = {
@@ -175,8 +186,10 @@ class MainWindow(QMainWindow):
 
         # Pages
         self._stack = QStackedWidget()
-        self._pages["dashboard"] = DashboardPage()
-        self._pages["speed_test"] = SpeedTestPage(service=self._service)
+        self._pages["dashboard"] = DashboardPage(settings=self._settings)
+        self._pages["speed_test"] = SpeedTestPage(
+            service=self._service, settings=self._settings
+        )
         self._pages["monitor"] = MonitorPage(
             interval_seconds=self._settings.monitoring_interval
         )
@@ -197,12 +210,24 @@ class MainWindow(QMainWindow):
         speed_page: SpeedTestPage = self._pages["speed_test"]
         speed_page.test_completed.connect(self._on_speed_test_completed)
 
+        self._mini_hud = MiniSpeedHud()
+        self._mini_hud.restore_requested.connect(self._show_from_tray)
+        self._pages["monitor"].sample_received.connect(self._mini_hud.update_sample)
+        self._pages["monitor"].mini_hud_requested.connect(self.toggle_mini_hud)
+
         # Keyboard shortcuts (accessibility)
         for text, seq, slot in [
             ("Run Speed Test", "Ctrl+R", self.start_speed_test),
             ("Run Diagnostics", "Ctrl+D", self._show_diagnostics),
             ("Show History", "Ctrl+H", self._show_history),
             ("Show Dashboard", "Ctrl+1", self._show_dashboard),
+            ("Show Speed Test", "Ctrl+2", self._show_speed_test),
+            ("Show Monitor", "Ctrl+3", self._show_monitor),
+            ("Show History (Tab)", "Ctrl+4", self._show_history),
+            ("Show Diagnostics", "Ctrl+5", self._show_diagnostics),
+            ("Show Settings", "Ctrl+6", self._show_settings),
+            ("Command Palette", "Ctrl+K", self.open_command_palette),
+            ("Mini Speed HUD", "Ctrl+M", self.toggle_mini_hud),
             ("Quit", "Ctrl+Q", self._quit_app),
         ]:
             action = QAction(text, self, shortcut=QKeySequence(seq), triggered=slot)
@@ -228,12 +253,15 @@ class MainWindow(QMainWindow):
         act_show.triggered.connect(self._show_from_tray)
         act_test = QAction("Run Speed Test", self)
         act_test.triggered.connect(self._tray_speed_test)
+        act_hud = QAction("Mini Speed HUD", self)
+        act_hud.triggered.connect(self.toggle_mini_hud)
         act_export = QAction("Export Report (HTML)", self)
         act_export.triggered.connect(self._export_report)
         act_quit = QAction("Quit", self)
         act_quit.triggered.connect(self._quit_app)
         menu.addAction(act_show)
         menu.addAction(act_test)
+        menu.addAction(act_hud)
         menu.addSeparator()
         menu.addAction(act_export)
         menu.addSeparator()
@@ -296,10 +324,25 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     def apply_theme_to_pages(self, dark: bool, high_contrast: bool = False) -> None:
         self._dark = dark
+        apply_windows_titlebar_theme(self, dark)
         self._refresh_sidebar_icons(dark, high_contrast)
+        if hasattr(self, "_mini_hud"):
+            self._mini_hud.set_theme(dark, high_contrast)
         for page in self._pages.values():
             if hasattr(page, "apply_theme"):
                 page.apply_theme(dark, high_contrast)
+
+    def toggle_mini_hud(self) -> None:
+        """Show or hide the always-on-top Mini Speed HUD."""
+        if self._mini_hud.isVisible():
+            self._mini_hud.hide()
+            return
+        self._mini_hud.set_theme(self._dark, self._settings.high_contrast)
+        self._mini_hud.show()
+        self._mini_hud.raise_()
+        mon = self._pages.get("monitor")
+        if mon is not None and not mon._running:
+            mon.start_monitoring()
 
     def apply_language(self, locale: str) -> None:
         """Load and install QTranslator for the given locale."""
@@ -356,7 +399,15 @@ class MainWindow(QMainWindow):
         # Threshold-based alerts
         self._check_alerts(result)
 
-        # Desktop notification
+        # Desktop notification & live tray tooltip
+        if self._tray is not None and status == "completed":
+            dl = result.download_mbps
+            ul = result.upload_mbps
+            lat = result.latency_ms
+            if dl is not None and ul is not None:
+                lat_txt = f"  • {lat:.0f} ms" if lat is not None else ""
+                self._tray.setToolTip(f"{APP_NAME} — ↓ {dl:.1f} Mbps  ↑ {ul:.1f} Mbps{lat_txt}")
+
         if self._notification_service:
             if status == "completed":
                 dl = result.download_mbps
@@ -546,12 +597,74 @@ class MainWindow(QMainWindow):
                 logger.debug("Tray notification failed")
                 pass
 
+    def open_command_palette(self) -> None:
+        """Open the Ctrl+K searchable command palette."""
+        diag = self._pages["diagnostics"]
+        mon = self._pages["monitor"]
+        settings = self._pages["settings"]
+
+        def _toggle_theme() -> None:
+            new_idx = 1 if self._dark else 0
+            settings.theme_combo.setCurrentIndex(new_idx)
+            settings._apply_theme()
+
+        def _toggle_monitor() -> None:
+            self._show_monitor()
+            if mon._running:
+                mon.stop_monitoring()
+            else:
+                mon.start_monitoring()
+
+        def _run_dns() -> None:
+            self._show_diagnostics()
+            diag.tabs.setCurrentIndex(1)
+            diag.run_dns_benchmark_async()
+
+        def _scan_wifi() -> None:
+            self._show_diagnostics()
+            diag.tabs.setCurrentIndex(2)
+            diag.scan_wifi_async()
+
+        def _scan_lan() -> None:
+            self._show_monitor()
+            mon.tabs.setCurrentIndex(2)
+            mon.scan_lan()
+
+        def _flush_dns() -> None:
+            self._show_diagnostics()
+            diag.tabs.setCurrentIndex(3)
+            diag._flush_dns_async()
+
+        actions = [
+            ("Run Speed Test", "Action", "Ctrl+R", self.start_speed_test),
+            ("Run Health Diagnostics", "Action", "Ctrl+D", lambda: (self._show_diagnostics(), diag.run_diagnostics())),
+            ("Run DNS Benchmark", "Tool", "", _run_dns),
+            ("Analyze Wi-Fi Channels", "Tool", "", _scan_wifi),
+            ("Scan LAN Devices", "Tool", "", _scan_lan),
+            ("Start / Stop Network Monitor", "Action", "", _toggle_monitor),
+            ("Toggle Floating Mini Speed HUD", "Action", "Ctrl+M", self.toggle_mini_hud),
+            ("Flush DNS Cache", "Tool", "", _flush_dns),
+            ("Toggle Dark / Light Theme", "Appearance", "", _toggle_theme),
+            ("Export Report (HTML / PDF)", "Export", "", self._export_report),
+            ("Go to Dashboard", "Navigate", "Ctrl+1", self._show_dashboard),
+            ("Go to Speed Test", "Navigate", "Ctrl+2", self._show_speed_test),
+            ("Go to Network Monitor", "Navigate", "Ctrl+3", self._show_monitor),
+            ("Go to Test History", "Navigate", "Ctrl+4", self._show_history),
+            ("Go to Diagnostics", "Navigate", "Ctrl+5", self._show_diagnostics),
+            ("Go to Settings", "Navigate", "Ctrl+6", self._show_settings),
+        ]
+        dlg = CommandPaletteDialog(actions, self)
+        dlg.exec()
+
     # ------------------------------------------------------------------ #
     # Shutdown / window events
     # ------------------------------------------------------------------ #
     def _shutdown(self) -> None:
         self._closing = True
         logger.info("Shutting down NetDoctor")
+        if hasattr(self, "_mini_hud") and self._mini_hud is not None:
+            self._mini_hud.hide()
+            self._mini_hud.close()
         speed_page = self._pages.get("speed_test")
         if speed_page is not None and speed_page.is_running():
             speed_page.cancel_test()
@@ -568,6 +681,22 @@ class MainWindow(QMainWindow):
         if self._updater_service is not None and self._updater_service.isRunning():
             self._updater_service.quit()
             self._updater_service.wait(3000)
+        for page_key, attr in [
+            ("dashboard", "_ctx_worker"),
+            ("speed_test", "_server_worker"),
+            ("monitor", "_apps_worker"),
+            ("monitor", "_lan_worker"),
+            ("diagnostics", "_worker"),
+            ("diagnostics", "_dns_worker"),
+            ("diagnostics", "_wifi_worker"),
+            ("diagnostics", "_tool_worker"),
+            ("diagnostics", "_flush_worker"),
+        ]:
+            page = self._pages.get(page_key)
+            worker = getattr(page, attr, None) if page is not None else None
+            if worker is not None and worker.isRunning():
+                worker.quit()
+                worker.wait(2000)
 
     def closeEvent(self, event) -> None:
         if self._closing:

@@ -149,3 +149,43 @@ class TestCLIRunTest:
 
         assert main(["run-test", "--save"]) == 0
         mock_repo.insert.assert_called_once()
+
+
+class TestCLINewCommands:
+    @patch("app.cli.run_dns_benchmark")
+    def test_dns_benchmark_cli(self, mock_dns):
+        from app.services.dns_benchmark import DnsBenchmarkResult
+
+        mock_dns.return_value = [
+            DnsBenchmarkResult("Cloudflare", "1.1.1.1", 12.0, 10.0, 15.0, 100.0, 3, 3)
+        ]
+        assert main(["dns-benchmark"]) == 0
+        assert main(["dns-benchmark", "--json"]) == 0
+
+    @patch("app.cli.scan_wifi_networks")
+    def test_wifi_cli(self, mock_wifi):
+        from app.services.wifi_analyzer import WifiNetwork
+
+        mock_wifi.return_value = {
+            "available": True,
+            "networks": [WifiNetwork("Home", "aa:bb:cc:dd:ee:ff", 85, 36, "5 GHz", "802.11ax", "WPA2")],
+            "recommendation": {"recommended_channel": 1, "counts": {1: 0, 6: 0, 11: 0}, "summary": "Ch 1"},
+            "error": None,
+        }
+        assert main(["wifi"]) == 0
+        assert main(["wifi", "--json"]) == 0
+
+    @patch("app.cli.scan_lan_devices")
+    def test_lan_cli(self, mock_lan):
+        mock_lan.return_value = [
+            {"ip": "192.168.1.1", "hostname": "router", "vendor": "TP-Link", "mac": "b0-be-76-11-22-33", "role": "Router / Gateway"}
+        ]
+        assert main(["lan", "--quick"]) == 0
+        assert main(["lan", "--quick", "--json"]) == 0
+
+    @patch("app.cli.send_wake_on_lan")
+    def test_wol_cli(self, mock_wol):
+        mock_wol.return_value = {"success": True, "message": "Sent"}
+        assert main(["wol", "AA:BB:CC:DD:EE:FF"]) == 0
+        mock_wol.return_value = {"success": False, "message": "Invalid"}
+        assert main(["wol", "bad-mac"]) == 1

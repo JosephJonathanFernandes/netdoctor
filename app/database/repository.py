@@ -25,9 +25,10 @@ class SpeedTestRepository:
                     """
                     INSERT INTO speed_tests
                     (timestamp, timestamp_utc, download_mbps, upload_mbps, latency_ms,
-                     jitter_ms, packet_loss_percent, server_name, server_sponsor,
+                     jitter_ms, packet_loss_percent, download_latency_ms,
+                     upload_latency_ms, bufferbloat_grade, server_name, server_sponsor,
                      server_country, server_host, status, error_message, note)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         result.get("timestamp") or result.get("timestamp_utc"),
@@ -37,6 +38,9 @@ class SpeedTestRepository:
                         result.get("latency_ms"),
                         result.get("jitter_ms"),
                         result.get("packet_loss_percent"),
+                        result.get("download_latency_ms"),
+                        result.get("upload_latency_ms"),
+                        result.get("bufferbloat_grade"),
                         result.get("server_name"),
                         result.get("server_sponsor"),
                         result.get("server_country"),
@@ -250,9 +254,10 @@ def export_speed_tests_csv(
         records = repo.fetch_all()
     fieldnames = [
         "id", "timestamp", "timestamp_utc", "download_mbps", "upload_mbps",
-        "latency_ms", "jitter_ms", "packet_loss_percent", "server_name",
-        "server_sponsor", "server_country", "server_host", "status",
-        "error_message", "note",
+        "latency_ms", "jitter_ms", "packet_loss_percent",
+        "download_latency_ms", "upload_latency_ms", "bufferbloat_grade",
+        "server_name", "server_sponsor", "server_country", "server_host",
+        "status", "error_message", "note",
     ]
     os.makedirs(os.path.dirname(os.path.abspath(file_path)), exist_ok=True)
     with open(file_path, "w", newline="", encoding="utf-8") as fh:

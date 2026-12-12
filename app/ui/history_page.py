@@ -5,8 +5,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from PySide6.QtCore import QDate, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDateEdit,
     QDialog,
     QDialogButtonBox,
@@ -15,6 +17,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -31,7 +34,7 @@ from app.database.repository import (
 )
 from app.services.report_export import ReportService
 from app.ui.chart import MplCanvas
-from app.ui.theme import make_card, make_flat_card, palette_dict
+from app.ui.theme import make_card, make_flat_card, palette_dict, status_badge_color
 
 
 class HistoryPage(QWidget):
@@ -106,8 +109,16 @@ class HistoryPage(QWidget):
         self.btn_refresh = QPushButton("Apply")
         self.btn_refresh.setCursor(Qt.PointingHandCursor)
 
+        self.status_filter = QComboBox()
+        self.status_filter.addItems(["All", "Completed", "Failed"])
+        self.status_filter.setMinimumWidth(110)
+
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Search server or status…")
+        self.search_input.setMinimumWidth(180)
+
         filter_layout.addWidget(self.use_filter)
-        filter_layout.addSpacing(8)
+        filter_layout.addSpacing(4)
         from_lbl = QLabel("From")
         from_lbl.setObjectName("muted")
         to_lbl = QLabel("To")
@@ -117,7 +128,9 @@ class HistoryPage(QWidget):
         filter_layout.addWidget(to_lbl)
         filter_layout.addWidget(self.date_to)
         filter_layout.addWidget(self.btn_refresh)
-        filter_layout.addStretch()
+        filter_layout.addSpacing(8)
+        filter_layout.addWidget(self.status_filter)
+        filter_layout.addWidget(self.search_input, 1)
         root.addWidget(filter_card)
 
         # Tabbed Records & Trends view
@@ -129,10 +142,10 @@ class HistoryPage(QWidget):
         records_layout.setContentsMargins(0, 4, 0, 0)
         records_layout.setSpacing(12)
 
-        self.table = QTableWidget(0, 8)
+        self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels([
             "Timestamp", "Download", "Upload", "Latency", "Jitter",
-            "Packet loss", "Server", "Status",
+            "Packet loss", "Bufferbloat", "Server", "Status",
         ])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(34)
@@ -199,6 +212,8 @@ class HistoryPage(QWidget):
         root.addWidget(self.tabs, 1)
 
         self.btn_refresh.clicked.connect(self.refresh)
+        self.status_filter.currentIndexChanged.connect(lambda _: self._populate_table())
+        self.search_input.textChanged.connect(lambda _: self._populate_table())
         self.btn_delete.clicked.connect(self._delete_selected)
         self.btn_clear.clicked.connect(self._clear_all)
         self.btn_export_csv.clicked.connect(self._export_csv)
@@ -228,7 +243,18 @@ class HistoryPage(QWidget):
     def _populate_table(self) -> None:
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
+        status_choice = self.status_filter.currentText().lower()
+        needle = self.search_input.text().strip().lower()
+        colors = palette_dict(self._dark, self._high_contrast)
+
         for rec in self._records:
+            status = rec.get("status") or "—"
+            server = rec.get("server_name") or "n/a"
+            if status_choice != "all" and status.lower() != status_choice:
+                continue
+            if needle and needle not in server.lower() and needle not in status.lower():
+                continue
+
             row = self.table.rowCount()
             self.table.insertRow(row)
             ts = rec.get("timestamp") or ""
@@ -243,8 +269,7 @@ class HistoryPage(QWidget):
             lat = rec.get("latency_ms")
             jit = rec.get("jitter_ms")
             loss = rec.get("packet_loss_percent")
-            server = rec.get("server_name") or "n/a"
-            status = rec.get("status") or "—"
+            bloat = rec.get("bufferbloat_grade") or "—"
 
             values = [
                 ts_disp,
@@ -253,12 +278,18 @@ class HistoryPage(QWidget):
                 f"{lat:.1f} ms" if lat is not None else "n/a",
                 f"{jit:.1f} ms" if jit is not None else "n/a",
                 f"{loss:.1f}%" if loss is not None else "n/a",
+                bloat,
                 server,
                 status,
             ]
             for col, val in enumerate(values):
                 item = QTableWidgetItem(val)
                 item.setData(Qt.UserRole, rec.get("id"))
+                if col == 8:
+                    item.setForeground(QColor(status_badge_color(status.lower(), colors)))
+                elif col == 6 and bloat in ("A+", "A", "B", "C", "D", "F"):
+                    b_col = colors["success"] if bloat in ("A+", "A") else (colors["warning"] if bloat in ("B", "C") else colors["error"])
+                    item.setForeground(QColor(b_col))
                 self.table.setItem(row, col, item)
         self.table.setSortingEnabled(True)
         self.table.sortByColumn(0, Qt.DescendingOrder)

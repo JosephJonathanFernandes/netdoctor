@@ -142,6 +142,71 @@ def ping_host(
     return result
 
 
+_IPV4_RE = re.compile(r"\b((?:\d{1,3}\.){3}\d{1,3})\b")
+_IPCONFIG_KEY_RE = re.compile(r"^\s*[A-Za-z][A-Za-z0-9\s\.\-\*]+\s*:")
+_TRACERT_HOP_RE = re.compile(r"^\s*(\d+)\s+(.*)$")
+_TRACERT_PROBES_RE = re.compile(
+    r"^\s*(<\s*\d+\s*ms|\d+\s*ms|\*)\s+(<\s*\d+\s*ms|\d+\s*ms|\*)\s+(<\s*\d+\s*ms|\d+\s*ms|\*)\s*(.*)$",
+    re.IGNORECASE,
+)
+_ROUTE_DEFAULT_RE = re.compile(
+    r"^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+((?:\d{1,3}\.){3}\d{1,3})\s+\S+\s+(\d+)"
+)
+
+
+def parse_tracert_output(raw: str) -> list[dict]:
+    """Parse Windows ``tracert`` output into hop dictionaries."""
+    hops: list[dict] = []
+    for raw_line in (raw or "").splitlines():
+        line = raw_line.strip()
+        m = _TRACERT_HOP_RE.match(line)
+        if not m:
+            continue
+        hop_num = int(m.group(1))
+        rest = m.group(2)
+        pm = _TRACERT_PROBES_RE.match(rest)
+        if not pm:
+            continue
+
+        rtts: list[float] = []
+        for token in pm.groups()[:3]:
+            tok = token.strip()
+            if tok == "*":
+                continue
+            num_match = re.search(r"\d+", tok)
+            if not num_match:
+                continue
+            val = int(num_match.group(0))
+            if tok.startswith("<") and val == 1:
+                rtts.append(0.5)
+            else:
+                rtts.append(float(val))
+
+        target = (pm.group(4) or "").strip()
+        host_name: str | None = None
+        ip: str | None = None
+        if target and "request timed out" not in target.lower():
+            ip_match = re.search(r"\[([0-9a-fA-F:.]+)\]", target)
+            if ip_match:
+                ip = ip_match.group(1)
+                before = target.split("[", 1)[0].strip()
+                host_name = before if before and before != ip else None
+            elif re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", target) or (
+                ":" in target and " " not in target
+            ):
+                ip = target
+            else:
+                host_name = target
+
+        hops.append({
+            "hop": hop_num,
+            "rtt_ms": rtts,
+            "host": host_name,
+            "ip": ip,
+        })
+    return hops
+
+
 def traceroute_host(
     host: str,
     max_hops: int = 20,
@@ -160,9 +225,12 @@ def traceroute_host(
     if tracert is None:
         result["error"] = "tracert.exe not found on PATH"
         return result
+    per_hop_ms = min(1500, max(500, int(timeout * 100)))
     try:
-        proc = run_command([tracert, "-h", str(max_hops), "-w", str(int(timeout * 1000)), host],
-                           timeout=timeout + 10.0)
+        proc = run_command(
+            [tracert, "-d", "-h", str(max_hops), "-w", str(per_hop_ms), host],
+            timeout=max(timeout + 10.0, 25.0),
+        )
     except subprocess.TimeoutExpired:
         result["error"] = "traceroute timed out"
         return result
@@ -176,34 +244,7 @@ def traceroute_host(
         result["error"] = f"tracert failed (exit code {proc.returncode})"
         return result
 
-    hop_re = re.compile(
-        r"\s*(\d+)\s+.*?((?:\d+ms|\*|<1 ms)\s*(?:\d+ms|\*|<1 ms)?\s*(?:\d+ms|\*|<1 ms)?)\s+(.+)?"
-    )
-    for line in raw.splitlines():
-        line = line.strip()
-        m = hop_re.match(line)
-        if not m:
-            continue
-        hop_num = int(m.group(1))
-        rtt_str = m.group(2) or ""
-        target = (m.group(3) or "").strip()
-        rtts: list[float] = []
-        for token in re.findall(r"(?:\d+)ms|<1 ms", rtt_str):  # noqa: S105
-            if token == "<1 ms":
-                rtts.append(0.5)
-            else:
-                rtts.append(float(token.replace("ms", "")))
-        ip_match = re.search(r"\[([0-9]{1,3}(?:\.[0-9]{1,3}){3})\]", target)
-        ip = ip_match.group(1) if ip_match else None
-        host_name = target.split("[")[0].strip() if target else None
-        if host_name == ip or not host_name:
-            host_name = None
-        result["hops"].append({
-            "hop": hop_num,
-            "rtt_ms": rtts,
-            "host": host_name,
-            "ip": ip,
-        })
+    result["hops"] = parse_tracert_output(raw)
     result["success"] = len(result["hops"]) > 0
     return result
 
@@ -222,20 +263,76 @@ def check_port(host: str, port: int, timeout: float = 5.0) -> dict:
     return result
 
 
+def parse_default_gateway_ipconfig(output: str) -> str | None:
+    """Extract the first non-zero IPv4 default gateway from ``ipconfig`` output.
+
+    Handles dual-stack Windows output where an IPv6 link-local gateway appears on
+    the ``Default Gateway : ...`` line and the IPv4 gateway appears on an indented
+    continuation line immediately below it.
+    """
+    in_gateway = False
+    for raw_line in (output or "").splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            in_gateway = False
+            continue
+        if "default gateway" in raw_line.lower() and ":" in raw_line:
+            after_colon = raw_line.split(":", 1)[1]
+            m = _IPV4_RE.search(after_colon)
+            if m and m.group(1) != "0.0.0.0":
+                return m.group(1)
+            in_gateway = True
+            continue
+        if in_gateway:
+            if not raw_line[0].isspace() or _IPCONFIG_KEY_RE.match(raw_line):
+                in_gateway = False
+                continue
+            m = _IPV4_RE.search(stripped)
+            if m and m.group(1) != "0.0.0.0":
+                return m.group(1)
+    return None
+
+
+def parse_default_gateway_route(output: str) -> str | None:
+    """Extract the lowest-metric IPv4 default gateway from ``route print 0.0.0.0``."""
+    candidates: list[tuple[int, str]] = []
+    for line in (output or "").splitlines():
+        m = _ROUTE_DEFAULT_RE.match(line)
+        if not m:
+            continue
+        gw = m.group(1)
+        if gw == "0.0.0.0":
+            continue
+        candidates.append((int(m.group(2)), gw))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    return candidates[0][1]
+
+
 def get_default_gateway() -> str | None:
-    """Return the IPv4 default gateway address on Windows via ipconfig, or None."""
+    """Return the IPv4 default gateway address on Windows via ipconfig or route."""
     if not is_windows():
         return None
     ipconfig = which("ipconfig")
-    if ipconfig is None:
-        return None
-    output = run_command_output([ipconfig], timeout=10.0)
-    if not output:
-        return None
-    match = re.search(
-        r"Default Gateway[ .:]*[^\r\n]*([0-9]{1,3}(?:\.[0-9]{1,3}){3})", output
-    )
-    return match.group(1) if match else None
+    if ipconfig is not None:
+        output = run_command_output([ipconfig], timeout=10.0)
+        gw = parse_default_gateway_ipconfig(output or "")
+        if gw:
+            return gw
+    route = which("route")
+    if route is not None:
+        route_out = run_command_output([route, "print", "0.0.0.0"], timeout=10.0)
+        gw = parse_default_gateway_route(route_out or "")
+        if gw:
+            return gw
+    return None
+
+
+def is_wlan_location_error(text: str) -> bool:
+    """Return True if netsh WLAN failed due to Windows 11 Location permission."""
+    low = (text or "").lower()
+    return ("location permission" in low) or ("privacy-location" in low)
 
 
 def get_wifi_info() -> dict:
@@ -246,6 +343,7 @@ def get_wifi_info() -> dict:
         "bssid": None,
         "channel": None,
         "available": False,
+        "location_permission_required": False,
         "error": None,
     }
     if not is_windows():
@@ -255,14 +353,30 @@ def get_wifi_info() -> dict:
     if netsh is None:
         info["error"] = "netsh.exe not found on PATH"
         return info
-    output = run_command_output([netsh, "wlan", "show", "interfaces"], timeout=10.0)
-    if not output:
+    try:
+        proc = run_command([netsh, "wlan", "show", "interfaces"], timeout=10.0)
+    except (subprocess.TimeoutExpired, OSError):
         info["error"] = "netsh wlan show interfaces returned no output"
         return info
-    ssid_match = re.search(r"SSID\s*:\s*(.+)", output)
-    signal_match = re.search(r"Signal\s*:\s*(\d+)%", output)
-    bssid_match = re.search(r"BSSID\s*:\s*([0-9a-fA-F:-]+)", output)
-    channel_match = re.search(r"Channel\s*:\s*(\d+)", output)
+
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    if is_wlan_location_error(combined):
+        info["location_permission_required"] = True
+        info["error"] = (
+            "Windows Location permission is required to read Wi-Fi info "
+            "(Settings -> Privacy & security -> Location)."
+        )
+        return info
+
+    output = proc.stdout or ""
+    if proc.returncode != 0 or not output.strip():
+        info["error"] = "netsh wlan show interfaces returned no output"
+        return info
+
+    ssid_match = re.search(r"^\s*SSID\s*:\s*(.+)", output, re.MULTILINE)
+    signal_match = re.search(r"^\s*Signal\s*:\s*(\d+)%", output, re.MULTILINE)
+    bssid_match = re.search(r"^\s*BSSID\s*:\s*([0-9a-fA-F:-]+)", output, re.MULTILINE)
+    channel_match = re.search(r"^\s*Channel\s*:\s*(\d+)", output, re.MULTILINE)
     if ssid_match:
         info["ssid"] = ssid_match.group(1).strip()
     if signal_match:
@@ -313,6 +427,16 @@ def resolve_host(host: str, timeout: float = 10.0) -> dict:
     return result
 
 
+def _format_addr_family(family) -> str:
+    if family == socket.AF_INET:
+        return "IPv4"
+    if family == socket.AF_INET6:
+        return "IPv6"
+    if family == getattr(psutil, "AF_LINK", -1):
+        return "MAC"
+    return str(family)
+
+
 def get_network_interfaces() -> list[dict]:
     """Return network interface information using psutil."""
     interfaces = []
@@ -331,7 +455,7 @@ def get_network_interfaces() -> list[dict]:
         }
         for addr in addrs.get(name, []):
             iface["addresses"].append({
-                "family": str(addr.family),
+                "family": _format_addr_family(addr.family),
                 "address": addr.address,
                 "netmask": addr.netmask,
             })
@@ -367,6 +491,56 @@ def is_start_on_boot_enabled() -> bool:
         return False
 
 
+def flush_dns_cache() -> dict:
+    """Flush the local Windows DNS resolver cache via `ipconfig /flushdns`."""
+    if not is_windows():
+        return {"success": False, "message": "DNS flush is implemented for Windows"}
+    ipconfig = which("ipconfig")
+    if ipconfig is None:
+        return {"success": False, "message": "ipconfig.exe not found on PATH"}
+    try:
+        proc = run_command([ipconfig, "/flushdns"], timeout=10.0)
+    except subprocess.TimeoutExpired:
+        return {"success": False, "message": "ipconfig /flushdns timed out"}
+    except OSError as exc:
+        return {"success": False, "message": f"Failed to run ipconfig: {exc}"}
+
+    out = (proc.stdout or proc.stderr or "").strip()
+    if proc.returncode == 0:
+        return {"success": True, "message": out or "Successfully flushed the DNS Resolver Cache."}
+    return {"success": False, "message": out or f"ipconfig /flushdns failed (exit code {proc.returncode})"}
+
+
+def discover_path_mtu(host: str = "1.1.1.1") -> dict:
+    """Probe the largest unfragmented Path MTU to `host` using Windows DF ping."""
+    if not is_windows():
+        return {"success": False, "mtu": None, "payload": None, "message": "Path MTU probe is implemented for Windows"}
+    ping_exe = which("ping")
+    if ping_exe is None:
+        return {"success": False, "mtu": None, "payload": None, "message": "ping.exe not found on PATH"}
+
+    for payload in (1472, 1464, 1420, 1372, 1252):
+        try:
+            proc = run_command([ping_exe, "-n", "1", "-f", "-l", str(payload), "-w", "1500", host], timeout=4.0)
+        except (subprocess.TimeoutExpired, OSError):
+            continue
+        out = (proc.stdout or "").lower()
+        if proc.returncode == 0 and "fragmented" not in out and "reply from" in out:
+            mtu = payload + 28
+            return {
+                "success": True,
+                "mtu": mtu,
+                "payload": payload,
+                "message": f"Largest unfragmented Path MTU to {host} is {mtu} bytes (payload {payload}).",
+            }
+    return {
+        "success": False,
+        "mtu": None,
+        "payload": None,
+        "message": f"Could not verify unfragmented Path MTU to {host}.",
+    }
+
+
 def set_start_on_boot(enabled: bool) -> bool:
     """Enable or disable NetDoctor starting on Windows boot.
 
@@ -397,3 +571,53 @@ def set_start_on_boot(enabled: bool) -> bool:
         return False
     except OSError:
         return False
+
+
+def flush_dns_cache() -> dict:
+    """Flush the local Windows DNS resolver cache via `ipconfig /flushdns`."""
+    if not is_windows():
+        return {"success": False, "message": "DNS flush is implemented for Windows"}
+    ipconfig = which("ipconfig")
+    if ipconfig is None:
+        return {"success": False, "message": "ipconfig.exe not found on PATH"}
+    try:
+        proc = run_command([ipconfig, "/flushdns"], timeout=10.0)
+    except subprocess.TimeoutExpired:
+        return {"success": False, "message": "ipconfig /flushdns timed out"}
+    except OSError as exc:
+        return {"success": False, "message": f"Failed to run ipconfig: {exc}"}
+
+    out = (proc.stdout or proc.stderr or "").strip()
+    if proc.returncode == 0:
+        return {"success": True, "message": out or "Successfully flushed the DNS Resolver Cache."}
+    return {"success": False, "message": out or f"ipconfig /flushdns failed (exit code {proc.returncode})"}
+
+
+def discover_path_mtu(host: str = "1.1.1.1") -> dict:
+    """Probe the largest unfragmented Path MTU to `host` using Windows DF ping."""
+    if not is_windows():
+        return {"success": False, "mtu": None, "payload": None, "message": "Path MTU probe is implemented for Windows"}
+    ping_exe = which("ping")
+    if ping_exe is None:
+        return {"success": False, "mtu": None, "payload": None, "message": "ping.exe not found on PATH"}
+
+    for payload in (1472, 1464, 1420, 1372, 1252):
+        try:
+            proc = run_command([ping_exe, "-n", "1", "-f", "-l", str(payload), "-w", "1500", host], timeout=4.0)
+        except (subprocess.TimeoutExpired, OSError):
+            continue
+        out = (proc.stdout or "").lower()
+        if proc.returncode == 0 and "fragmented" not in out and "reply from" in out:
+            mtu = payload + 28
+            return {
+                "success": True,
+                "mtu": mtu,
+                "payload": payload,
+                "message": f"Largest unfragmented Path MTU to {host} is {mtu} bytes (payload {payload}).",
+            }
+    return {
+        "success": False,
+        "mtu": None,
+        "payload": None,
+        "message": f"Could not verify unfragmented Path MTU to {host}.",
+    }

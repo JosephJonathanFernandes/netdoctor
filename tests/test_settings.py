@@ -74,6 +74,14 @@ class TestSettingsSetters:
         s.model.appearance.high_contrast = True
         assert s.model.appearance.high_contrast is True
 
+    def test_set_isp_plan(self):
+        s = Settings()
+        s.isp_plan_download_mbps = 250.0
+        s.isp_plan_upload_mbps = 50.0
+        s2 = Settings()
+        assert s2.isp_plan_download_mbps == 250.0
+        assert s2.isp_plan_upload_mbps == 50.0
+
 
 class TestSettingsValidation:
     def test_interval_bounds(self):

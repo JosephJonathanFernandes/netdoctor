@@ -20,6 +20,8 @@ from app.utils.platform_info import (
     get_default_gateway,
     get_network_interfaces,
     get_wifi_info,
+    measure_dns_resolve_time,
+    measure_tcp_latency,
     ping_host,
     resolve_host,
     traceroute_host,
@@ -28,9 +30,136 @@ from app.utils.platform_info import (
 logger = get_logger(__name__)
 
 
+def localize_slow_internet(
+    wifi_info: dict | None,
+    gateway: str | None,
+    gateway_ping: dict | None,
+    dns_result: dict | None,
+    internet_ping: dict | None,
+) -> dict:
+    """Evaluate 4 network layers (Wi-Fi/Link -> Gateway -> DNS -> Internet) and pinpoint the fault."""
+    wifi_info = wifi_info or {}
+    dns_result = dns_result or {}
+    internet_ping = internet_ping or {}
+
+    # Layer 1: Wi-Fi / Local Link
+    sig = wifi_info.get("signal_percent")
+    ssid = wifi_info.get("ssid")
+    if wifi_info.get("available"):
+        if sig is not None and sig < 40:
+            wifi_layer = {"id": "wifi", "label": "Wi-Fi / Link", "status": "fail", "detail": f"{ssid or 'Wi-Fi'} weak ({sig}%)"}
+        elif sig is not None and sig < 55:
+            wifi_layer = {"id": "wifi", "label": "Wi-Fi / Link", "status": "warn", "detail": f"{ssid or 'Wi-Fi'} fair ({sig}%)"}
+        else:
+            detail = f"{ssid or 'Wi-Fi'} ({sig}%)" if sig is not None else str(ssid or "Connected")
+            wifi_layer = {"id": "wifi", "label": "Wi-Fi / Link", "status": "pass", "detail": detail}
+    elif wifi_info.get("location_permission_required"):
+        wifi_layer = {"id": "wifi", "label": "Wi-Fi / Link", "status": "warn", "detail": "Location permission off"}
+    else:
+        wifi_layer = {"id": "wifi", "label": "Wi-Fi / Link", "status": "pass", "detail": "Wired / active link"}
+
+    # Layer 2: Default Gateway
+    if not gateway:
+        gw_layer = {"id": "gateway", "label": "Gateway", "status": "fail", "detail": "No gateway detected"}
+    elif not gateway_ping or not gateway_ping.get("success"):
+        gw_layer = {"id": "gateway", "label": "Gateway", "status": "fail", "detail": f"{gateway} unreachable"}
+    else:
+        gw_avg = float(gateway_ping.get("avg_ms") or 0.0)
+        gw_loss = float(gateway_ping.get("packet_loss_percent") or 0.0)
+        if gw_loss > 0 or gw_avg > 20.0:
+            gw_layer = {"id": "gateway", "label": "Gateway", "status": "warn", "detail": f"{gw_avg:.1f} ms ({gw_loss:.0f}% loss)"}
+        else:
+            gw_layer = {"id": "gateway", "label": "Gateway", "status": "pass", "detail": f"{gw_avg:.1f} ms"}
+
+    # Layer 3: DNS Resolution
+    if not dns_result.get("success"):
+        dns_layer = {"id": "dns", "label": "DNS", "status": "fail", "detail": "Resolution failed"}
+    else:
+        dns_ms = dns_result.get("latency_ms")
+        if dns_ms is not None and float(dns_ms) > 120.0:
+            dns_layer = {"id": "dns", "label": "DNS", "status": "warn", "detail": f"Slow ({float(dns_ms):.0f} ms)"}
+        else:
+            detail = f"{float(dns_ms):.0f} ms" if dns_ms is not None else "Resolved"
+            dns_layer = {"id": "dns", "label": "DNS", "status": "pass", "detail": detail}
+
+    # Layer 4: Internet Latency
+    if not internet_ping.get("success"):
+        inet_layer = {"id": "internet", "label": "Internet", "status": "fail", "detail": "Unreachable"}
+    else:
+        inet_avg = float(internet_ping.get("avg_ms") or 0.0)
+        inet_jit = float(internet_ping.get("jitter_ms") or 0.0)
+        inet_loss = float(internet_ping.get("packet_loss_percent") or 0.0)
+        if inet_loss > 2.0 or inet_avg > 100.0 or inet_jit > 30.0:
+            inet_layer = {"id": "internet", "label": "Internet", "status": "warn", "detail": f"{inet_avg:.0f} ms (jit {inet_jit:.0f} ms)"}
+        else:
+            inet_layer = {"id": "internet", "label": "Internet", "status": "pass", "detail": f"{inet_avg:.0f} ms"}
+
+    layers = [wifi_layer, gw_layer, dns_layer, inet_layer]
+
+    # Pinpoint root cause from earliest failing / degraded layer
+    if wifi_layer["status"] == "fail":
+        fault_layer = "wifi"
+        severity = "fail"
+        verdict = f"Fault localized to Wi-Fi: {wifi_layer['detail']} — move closer to the router or switch to 5 GHz / Ethernet."
+    elif gw_layer["status"] == "fail":
+        fault_layer = "gateway"
+        severity = "fail"
+        verdict = f"Fault localized to Local Gateway: {gw_layer['detail']} — check router power, Wi-Fi association, or LAN cable."
+    elif inet_layer["status"] == "fail":
+        fault_layer = "internet"
+        severity = "fail"
+        verdict = "Router is reachable, but upstream Internet failed — check modem sync or ISP outage."
+    elif dns_layer["status"] == "fail":
+        fault_layer = "dns"
+        severity = "fail"
+        verdict = "Internet IP connectivity works, but DNS lookup failed — switch to Cloudflare (1.1.1.1) or Google (8.8.8.8) DNS."
+    elif wifi_layer["status"] == "warn" and not wifi_info.get("location_permission_required"):
+        fault_layer = "wifi"
+        severity = "warn"
+        verdict = f"Likely bottleneck at Wi-Fi: {wifi_layer['detail']} — weaker wireless signal can reduce speed and raise jitter."
+    elif gw_layer["status"] == "warn":
+        fault_layer = "gateway"
+        severity = "warn"
+        verdict = f"Likely bottleneck on local network: Gateway latency/loss elevated ({gw_layer['detail']})."
+    elif dns_layer["status"] == "warn":
+        fault_layer = "dns"
+        severity = "warn"
+        verdict = f"Likely bottleneck at DNS: lookup took {dns_layer['detail']} — run DNS Benchmark for a faster resolver."
+    elif inet_layer["status"] == "warn":
+        fault_layer = "internet"
+        severity = "warn"
+        verdict = f"Local link and router look healthy; high latency or jitter is upstream ({inet_layer['detail']})."
+    elif wifi_info.get("location_permission_required"):
+        fault_layer = "healthy"
+        severity = "pass"
+        verdict = "Gateway, DNS, and Internet are healthy (Wi-Fi details hidden while Windows Location is off)."
+    else:
+        fault_layer = "healthy"
+        severity = "pass"
+        verdict = "All 4 layers (Wi-Fi/Link, Gateway, DNS, and Internet) look healthy."
+
+    return {
+        "fault_layer": fault_layer,
+        "severity": severity,
+        "verdict": verdict,
+        "layers": layers,
+    }
+
+
 class DiagnosticsService:
     def __init__(self, timeout: float = 8.0):
         self.timeout = timeout
+
+    def run_layered_diagnosis(self) -> dict:
+        """Run the fast 4-layer fault localization pipeline."""
+        wifi = get_wifi_info()
+        gateway = get_default_gateway()
+        gw_ping = ping_host(gateway, count=3, timeout=2.0) if gateway else None
+        dns_res = measure_dns_resolve_time(DNS_HOSTS[0], timeout=min(self.timeout, 4.0))
+        inet_res = measure_tcp_latency(DIAGNOSTIC_HOSTS[0], port=443, count=4, timeout=3.0)
+        if not inet_res["success"]:
+            inet_res = ping_host(DIAGNOSTIC_HOSTS[0], count=4, timeout=2.0)
+        return localize_slow_internet(wifi, gateway, gw_ping, dns_res, inet_res)
 
     def run_full_diagnostics(self) -> dict:
         logger.info("Starting full diagnostics suite")
@@ -49,13 +178,14 @@ class DiagnosticsService:
             findings.append(self._check_wifi())
             findings.append(self._check_vpn_and_ipv6())
             findings.append(self._check_path_mtu())
+            layered = self.run_layered_diagnosis()
         except Exception as exc:
             logger.exception("Diagnostics suite failed unexpectedly")
             raise DiagnosticError(f"Diagnostics failed: {exc}") from exc
 
         summary = self._summarize(findings)
         logger.info("Diagnostics complete: %d checks", len(findings))
-        return {"findings": findings, "summary": summary}
+        return {"findings": findings, "summary": summary, "layered": layered}
 
     # -- checks -- #
     def _check_internet_reachability(self) -> dict:

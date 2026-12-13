@@ -1,7 +1,7 @@
 """GUI tests for NetDoctor using pytest-qt."""
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from app.ui.command_palette import CommandPaletteDialog
 from app.ui.main_window import MainWindow
@@ -22,7 +22,8 @@ def test_main_window_creation(app, qtbot):
     for key in expected:
         assert key in window._pages, f"missing page: {key}"
 
-    assert window._tray is not None
+    if QSystemTrayIcon.isSystemTrayAvailable():
+        assert window._tray is not None
     assert window._notification_service is not None
     window.close()
 

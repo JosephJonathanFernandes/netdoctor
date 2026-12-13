@@ -23,18 +23,31 @@ jobs:
           pip install pyinstaller
 
       - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -m pytest tests/ -q
 
-      - name: Generate app icon
-        run: python scripts/generate_icon.py
-
       - name: Build executable
-        run: python -m PyInstaller --noconsole --onefile --name NetDoctor main.py
+        run: python -m PyInstaller --noconfirm --clean NetDoctor.spec
+
+      - name: Package portable ZIP and SHA256 checksums
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/NetDoctor.exe, README.md, LICENSE -DestinationPath dist/NetDoctor-win64-portable.zip -Force
+          $files = @("NetDoctor.exe", "NetDoctor-win64-portable.zip")
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Path "dist/$f" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $f"
+          }
+          Set-Content -Path dist/SHA256SUMS.txt -Value $lines -Encoding ascii
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/NetDoctor.exe
+          files: |
+            dist/NetDoctor.exe
+            dist/NetDoctor-win64-portable.zip
+            dist/SHA256SUMS.txt
           draft: false
           prerelease: false
           generate_release_notes: true

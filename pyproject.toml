@@ -94,7 +94,7 @@ warn_unused_ignores = true
 disallow_untyped_defs = true
 disallow_any_generics = true
 strict_equality = true
-ignore_missing_imports = ["PySide6", "matplotlib", "psutil", "speedtest", "win10toast"]
+ignore_missing_imports = ["PySide6", "matplotlib", "psutil", "speedtest"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

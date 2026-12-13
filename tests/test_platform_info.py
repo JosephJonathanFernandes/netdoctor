@@ -6,6 +6,8 @@ import subprocess
 
 from app.utils.platform_info import (
     get_wifi_info,
+    measure_dns_resolve_time,
+    measure_tcp_latency,
     parse_default_gateway_ipconfig,
     parse_default_gateway_route,
     parse_tracert_output,
@@ -64,7 +66,15 @@ class TestPingHost:
 
 
 class TestResolveHost:
-    def test_successful_resolution(self):
+    def test_successful_resolution_locale_independent(self):
+        with patch("app.utils.platform_info.socket.getaddrinfo") as mock_gai:
+            mock_gai.return_value = [(2, 1, 6, "", ("1.1.1.1", 0))]
+            result = resolve_host("one.one.one.one")
+        assert result["success"] is True
+        assert "1.1.1.1" in result["addresses"]
+        assert result["latency_ms"] is not None
+
+    def test_successful_resolution_nslookup_fallback(self):
         fake_output = (
             "Server:  dns.google\r\n"
             "Address:  8.8.8.8\r\n"
@@ -73,18 +83,77 @@ class TestResolveHost:
             "Name:    one.one.one.one\r\n"
             "Addresses:  1.1.1.1\r\n"
         )
-        with patch("app.utils.platform_info.run_command") as mock_run:
+        with (
+            patch(
+                "app.utils.platform_info.measure_dns_resolve_time",
+                return_value={"success": False, "addresses": [], "latency_ms": None, "error": "offline"},
+            ),
+            patch("app.utils.platform_info.run_command") as mock_run,
+        ):
             mock_run.return_value = MagicMock(stdout=fake_output, returncode=0)
             result = resolve_host("one.one.one.one")
         assert result["success"] is True
         assert "1.1.1.1" in result["addresses"]
 
     def test_failed_resolution(self):
-        with patch("app.utils.platform_info.run_command") as mock_run:
+        with (
+            patch(
+                "app.utils.platform_info.measure_dns_resolve_time",
+                return_value={"success": False, "addresses": [], "latency_ms": None, "error": "gaierror"},
+            ),
+            patch("app.utils.platform_info.run_command") as mock_run,
+        ):
             mock_run.return_value = MagicMock(stdout="", returncode=1)
             result = resolve_host("nonexistent.invalid")
         assert result["success"] is False
         assert result["error"] is not None
+
+
+class TestLocaleIndependentAndLocalizedPing:
+    def test_non_english_ping_spanish_and_german(self):
+        spanish = (
+            "Haciendo ping a 1.1.1.1 con 32 bytes de datos:\r\n"
+            "Respuesta desde 1.1.1.1: bytes=32 tiempo=14ms TTL=56\r\n"
+            "Respuesta desde 1.1.1.1: bytes=32 tiempo=18,5ms TTL=56\r\n"
+            "Tiempo de espera agotado para esta solicitud.\r\n"
+        )
+        with patch("app.utils.platform_info.run_command") as mock_run:
+            mock_run.return_value = MagicMock(stdout=spanish, returncode=0)
+            res = ping_host("1.1.1.1", count=3, timeout=2.0)
+        assert res["success"] is True
+        assert res["packets_received"] == 2
+        assert res["packets_sent"] == 3
+        assert round(res["avg_ms"], 2) == 16.25
+
+        german = (
+            "Ping wird ausgeführt für 1.1.1.1 mit 32 Bytes Daten:\r\n"
+            "Antwort von 1.1.1.1: Bytes=32 Zeit<1ms TTL=64\r\n"
+        )
+        with patch("app.utils.platform_info.run_command") as mock_run:
+            mock_run.return_value = MagicMock(stdout=german, returncode=0)
+            res_de = ping_host("1.1.1.1", count=1, timeout=2.0)
+        assert res_de["success"] is True
+        assert res_de["avg_ms"] == 1.0
+
+    def test_measure_tcp_latency_no_shell(self):
+        with patch("app.utils.platform_info.socket.create_connection") as mock_conn:
+            mock_conn.return_value.__enter__.return_value = None
+            res = measure_tcp_latency("1.1.1.1", port=443, count=3, timeout=1.0)
+        assert res["success"] is True
+        assert res["packets_sent"] == 3
+        assert res["packets_received"] == 3
+        assert res["packet_loss_percent"] == 0.0
+        assert res["avg_ms"] is not None
+
+    def test_measure_dns_resolve_time_no_shell(self):
+        with patch(
+            "app.utils.platform_info.socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", ("8.8.8.8", 0))],
+        ):
+            res = measure_dns_resolve_time("dns.google", timeout=2.0)
+        assert res["success"] is True
+        assert res["addresses"] == ["8.8.8.8"]
+        assert res["latency_ms"] is not None
 
 
 class TestGatewayAndTracerouteAndWifi:

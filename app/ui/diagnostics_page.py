@@ -161,6 +161,34 @@ class DiagnosticsPage(QWidget):
         self.status_label.setObjectName("muted")
         checks_layout.addWidget(self.status_label)
 
+        self.layered_banner = make_flat_card()
+        lb_l = QVBoxLayout(self.layered_banner)
+        lb_l.setContentsMargins(14, 10, 14, 10)
+        lb_l.setSpacing(6)
+        lb_row = QHBoxLayout()
+        lb_row.setSpacing(8)
+        self._diag_layer_pills: dict[str, StatusPill] = {}
+        for idx, (lid, txt) in enumerate([
+            ("wifi", "Wi-Fi / Link: —"),
+            ("gateway", "Gateway: —"),
+            ("dns", "DNS: —"),
+            ("internet", "Internet: —"),
+        ]):
+            pill = StatusPill(txt, "neutral")
+            self._diag_layer_pills[lid] = pill
+            lb_row.addWidget(pill)
+            if idx < 3:
+                arr = QLabel("→")
+                arr.setObjectName("caption")
+                lb_row.addWidget(arr)
+        lb_row.addStretch()
+        self.layered_verdict_label = QLabel("Run Diagnostics to localize slowdowns across Wi-Fi, Gateway, DNS, and Internet.")
+        self.layered_verdict_label.setObjectName("muted")
+        self.layered_verdict_label.setWordWrap(True)
+        lb_l.addLayout(lb_row)
+        lb_l.addWidget(self.layered_verdict_label)
+        checks_layout.addWidget(self.layered_banner)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.NoFrame)
@@ -438,10 +466,24 @@ class DiagnosticsPage(QWidget):
                 widget.deleteLater()
 
     def _display_findings(self, result: dict) -> None:
+        self.empty_state.hide()
         findings = result.get("findings", [])
         summary = result.get("summary", "")
+        layered = result.get("layered")
         colors = palette_dict(self._dark, self._high_contrast)
         variant_map = {"pass": "success", "warn": "warning", "fail": "error"}
+
+        if layered:
+            self.layered_verdict_label.setText(layered.get("verdict") or "")
+            for layer in layered.get("layers", []):
+                pill = self._diag_layer_pills.get(layer.get("id", ""))
+                if pill is not None:
+                    pill.set_status(
+                        f"{layer.get('label')}: {layer.get('detail')}",
+                        variant_map.get(layer.get("status", ""), "neutral"),
+                        self._dark,
+                        self._high_contrast,
+                    )
 
         for finding in findings:
             card = make_card()
@@ -738,3 +780,5 @@ class DiagnosticsPage(QWidget):
         self.status_label.setStyleSheet(f"color: {colors['text_muted']}; font-size: 12px;")
         self.summary_label.setStyleSheet(f"color: {colors['text_muted']}; font-size: 12px;")
         self.tool_status_pill.apply_theme(dark, high_contrast)
+        for pill in self._diag_layer_pills.values():
+            pill.apply_theme(dark, high_contrast)

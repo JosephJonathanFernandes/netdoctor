@@ -535,6 +535,8 @@ class MonitorPage(QWidget):
     def _refresh_chart(self) -> None:
         if not self._times:
             return
+        self.chart_empty.hide()
+        self.chart.show()
         xs = list(self._times)
         down_mbps = [(b or 0) / 1_000_000.0 for b in self._download_bps]
         up_mbps = [(b or 0) / 1_000_000.0 for b in self._upload_bps]

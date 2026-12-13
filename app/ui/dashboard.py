@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.database.repository import SpeedTestRepository
+from app.services.diagnostics import DiagnosticsService
 from app.services.health_score import HealthScoreService
 from app.services.network_insights import (
     assess_activity_readiness,
@@ -39,6 +40,16 @@ class _NetworkContextWorker(QThread):
         self.loaded.emit(summary)
 
 
+class _LayeredDiagnosisWorker(QThread):
+    """Background worker to localize slow internet across Wi-Fi, Gateway, DNS, and Internet."""
+
+    completed = Signal(dict)
+
+    def run(self) -> None:
+        result = DiagnosticsService(timeout=4.0).run_layered_diagnosis()
+        self.completed.emit(result)
+
+
 class DashboardPage(QWidget):
     request_speed_test = None
 
@@ -54,15 +65,17 @@ class DashboardPage(QWidget):
         self._session_start = datetime.now(UTC)
         self._previous_score: int | None = None
         self._ctx_worker: _NetworkContextWorker | None = None
+        self._diag_worker: _LayeredDiagnosisWorker | None = None
 
         self._build_ui()
         self.refresh()
         self._refresh_network_context()
+        QTimer.singleShot(400, self._refresh_layered_diagnosis)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 22, 24, 20)
-        root.setSpacing(14)
+        root.setContentsMargins(24, 18, 24, 16)
+        root.setSpacing(10)
 
         # Header with right-aligned status pill + primary action
         header = QHBoxLayout()
@@ -71,7 +84,7 @@ class DashboardPage(QWidget):
         header_col.setSpacing(2)
         title = QLabel("Dashboard")
         title.setObjectName("h1")
-        subtitle = QLabel("Network health, recent performance, and activity readiness")
+        subtitle = QLabel("Layered network diagnosis, health score, and speed insights")
         subtitle.setObjectName("muted")
         header_col.addWidget(title)
         header_col.addWidget(subtitle)
@@ -109,6 +122,55 @@ class DashboardPage(QWidget):
         self.btn_refresh_ctx.clicked.connect(self._refresh_network_context)
         ctx_layout.addWidget(self.btn_refresh_ctx)
         root.addWidget(ctx_card)
+
+        # Layered "Why is my internet slow?" diagnosis card
+        self.layered_card = make_card()
+        layered_layout = QVBoxLayout(self.layered_card)
+        layered_layout.setContentsMargins(18, 12, 18, 12)
+        layered_layout.setSpacing(8)
+
+        layered_hdr = QHBoxLayout()
+        layered_hdr.setSpacing(10)
+        layered_title = QLabel("Why is my internet slow?")
+        layered_title.setObjectName("h2")
+        self.diag_status_pill = StatusPill("Checking…", "neutral")
+        self.btn_diagnose_now = QPushButton("Diagnose Now")
+        self.btn_diagnose_now.setCursor(Qt.PointingHandCursor)
+        self.btn_diagnose_now.setToolTip("Pinpoint slowdowns across Wi-Fi, Gateway, DNS, and Internet")
+        self.btn_diagnose_now.clicked.connect(self._refresh_layered_diagnosis)
+        layered_hdr.addWidget(layered_title)
+        layered_hdr.addWidget(self.diag_status_pill)
+        layered_hdr.addStretch()
+        layered_hdr.addWidget(self.btn_diagnose_now)
+        layered_layout.addLayout(layered_hdr)
+
+        layers_row = QHBoxLayout()
+        layers_row.setSpacing(8)
+        self._layer_pills: dict[str, StatusPill] = {}
+        layer_defs = [
+            ("wifi", "1. Wi-Fi / Link: —"),
+            ("gateway", "2. Gateway: —"),
+            ("dns", "3. DNS: —"),
+            ("internet", "4. Internet: —"),
+        ]
+        for idx, (lid, text) in enumerate(layer_defs):
+            pill = StatusPill(text, "neutral")
+            self._layer_pills[lid] = pill
+            layers_row.addWidget(pill)
+            if idx < len(layer_defs) - 1:
+                arrow = QLabel("→")
+                arrow.setObjectName("caption")
+                layers_row.addWidget(arrow)
+        layers_row.addStretch()
+        layered_layout.addLayout(layers_row)
+
+        self.diag_verdict_label = QLabel(
+            "Checking Wi-Fi link, local gateway latency, DNS lookup speed, and upstream internet reachability…"
+        )
+        self.diag_verdict_label.setObjectName("muted")
+        self.diag_verdict_label.setWordWrap(True)
+        layered_layout.addWidget(self.diag_verdict_label)
+        root.addWidget(self.layered_card)
 
         # Top KPI row
         stats = QGridLayout()
@@ -242,6 +304,34 @@ class DashboardPage(QWidget):
         self._ctx_worker = _NetworkContextWorker(self)
         self._ctx_worker.loaded.connect(self._on_context_loaded)
         self._ctx_worker.start()
+
+    def _refresh_layered_diagnosis(self) -> None:
+        if self._diag_worker is not None and self._diag_worker.isRunning():
+            return
+        self.btn_diagnose_now.setEnabled(False)
+        self.diag_status_pill.set_status("Checking…", "info", self._dark, self._high_contrast)
+        self._diag_worker = _LayeredDiagnosisWorker(self)
+        self._diag_worker.completed.connect(self._on_layered_diagnosis_done)
+        self._diag_worker.start()
+
+    def _on_layered_diagnosis_done(self, result: dict) -> None:
+        self.btn_diagnose_now.setEnabled(True)
+        sev = result.get("severity", "neutral")
+        vmap = {"pass": ("Healthy", "success"), "warn": ("Degraded", "warning"), "fail": ("Fault Found", "error")}
+        st_text, st_var = vmap.get(sev, ("Checked", "neutral"))
+        self.diag_status_pill.set_status(st_text, st_var, self._dark, self._high_contrast)
+        self.diag_verdict_label.setText(result.get("verdict") or "")
+
+        pill_var = {"pass": "success", "warn": "warning", "fail": "error"}
+        for layer in result.get("layers", []):
+            pill = self._layer_pills.get(layer.get("id", ""))
+            if pill is not None:
+                pill.set_status(
+                    f"{layer.get('label')}: {layer.get('detail')}",
+                    pill_var.get(layer.get("status", ""), "neutral"),
+                    self._dark,
+                    self._high_contrast,
+                )
 
     def _on_context_loaded(self, summary: dict) -> None:
         iface = summary.get("active_interface") or "Disconnected"
@@ -426,7 +516,7 @@ class DashboardPage(QWidget):
             if widget is not None:
                 widget.deleteLater()
 
-        records = self._repo.fetch_all(limit=5)
+        records = self._repo.fetch_all(limit=3)
         if not records:
             empty = QLabel("No speed-test history yet.")
             empty.setObjectName("muted")
@@ -438,8 +528,9 @@ class DashboardPage(QWidget):
             row_frame = QFrame()
             row_frame.setObjectName("card_flat")
             row_frame.setFrameShape(QFrame.NoFrame)
+            row_frame.setMinimumHeight(34)
             row = QHBoxLayout(row_frame)
-            row.setContentsMargins(12, 8, 12, 8)
+            row.setContentsMargins(12, 6, 12, 6)
             row.setSpacing(12)
 
             ts = rec.get("timestamp") or "n/a"
@@ -519,6 +610,9 @@ class DashboardPage(QWidget):
         for card in (self.card_status, self.card_download, self.card_upload, self.card_latency):
             card.apply_theme(dark, high_contrast)
         self.status_indicator.apply_theme(dark, high_contrast)
+        self.diag_status_pill.apply_theme(dark, high_contrast)
+        for pill in self._layer_pills.values():
+            pill.apply_theme(dark, high_contrast)
         self.health_ring.set_theme(dark, high_contrast)
         self.bufferbloat_pill.apply_theme(dark, high_contrast)
         self.plan_pill.apply_theme(dark, high_contrast)

@@ -8,8 +8,11 @@ download and prompts the user to restart.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import io
 import os
+import re
 import sys
 import zipfile
 from dataclasses import dataclass
@@ -23,6 +26,45 @@ from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
+_SHA256_LINE_RE = re.compile(r"^\s*([0-9a-fA-F]{64})\s+\*?([^\s]+)\s*$")
+_SHA256_TAG_RE = re.compile(r"sha256[:\s]+([0-9a-fA-F]{64})", re.IGNORECASE)
+
+
+def parse_sha256_sums(text: str, asset_name: str | None = None) -> str | None:
+    """Extract a 64-char SHA-256 hex digest from SHA256SUMS.txt or release notes."""
+    if not text:
+        return None
+    matches: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        m = _SHA256_LINE_RE.match(line)
+        if m:
+            matches.append((os.path.basename(m.group(2).strip()), m.group(1).lower()))
+    if asset_name:
+        target = os.path.basename(asset_name).lower()
+        for fname, digest in matches:
+            if fname.lower() == target:
+                return digest
+    if len(matches) == 1:
+        return matches[0][1]
+    tag = _SHA256_TAG_RE.search(text)
+    if tag:
+        return tag.group(1).lower()
+    stripped = text.strip().lower()
+    if re.fullmatch(r"[0-9a-f]{64}", stripped):
+        return stripped
+    return None
+
+
+def verify_sha256(data: bytes, expected_hex: str | None) -> bool:
+    """Return True if SHA-256 of ``data`` matches ``expected_hex`` in constant time."""
+    if not expected_hex:
+        return False
+    cleaned = expected_hex.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", cleaned):
+        return False
+    actual = hashlib.sha256(data).hexdigest().lower()
+    return hmac.compare_digest(actual, cleaned)
+
 
 @dataclass
 class ReleaseInfo:
@@ -35,6 +77,9 @@ class ReleaseInfo:
     body: str
     prerelease: bool
     published_at: str
+    checksum_url: str | None = None
+    expected_sha256: str | None = None
+    asset_name: str | None = None
 
 
 class UpdaterSignals(QObject):
@@ -98,14 +143,24 @@ class UpdaterService(QThread):
             if not asset and data.get("assets"):
                 asset = data["assets"][0]
             download_url = asset.get("browser_download_url") if asset else None
+            checksum_asset = None
+            for a in data.get("assets", []):
+                aname = a.get("name", "").lower()
+                if aname in ("sha256sums.txt", "sha256sums") or aname.endswith(".sha256"):
+                    checksum_asset = a
+                    break
+            body = data.get("body", "") or ""
             return ReleaseInfo(
                 version=data.get("tag_name", "").lstrip("v"),
                 tag_name=data.get("tag_name", ""),
                 html_url=data.get("html_url", ""),
                 download_url=download_url,
-                body=data.get("body", ""),
+                body=body,
                 prerelease=bool(data.get("prerelease", False)),
                 published_at=data.get("published_at", ""),
+                checksum_url=checksum_asset.get("browser_download_url") if checksum_asset else None,
+                expected_sha256=parse_sha256_sums(body, asset.get("name") if asset else None),
+                asset_name=asset.get("name") if asset else None,
             )
         except Exception as exc:  # pragma: no cover - network
             logger.warning("Update check failed: %s", exc)
@@ -119,12 +174,27 @@ class UpdaterService(QThread):
         except ValueError:
             return False
 
+    def _resolve_expected_sha256(self, release: ReleaseInfo) -> str | None:
+        if release.expected_sha256:
+            return release.expected_sha256.strip().lower()
+        if not release.checksum_url:
+            return None
+        resp = requests.get(release.checksum_url, timeout=(5, 10))
+        resp.raise_for_status()
+        return parse_sha256_sums(resp.text, release.asset_name)
+
     def _perform_download(self) -> None:
         if not hasattr(self, "_release_info") or not self._release_info.download_url:
             self.signals.error.emit("No download URL available")
             return
         url = self._release_info.download_url
         try:
+            expected_sha = self._resolve_expected_sha256(self._release_info)
+            if not expected_sha:
+                self.signals.error.emit(
+                    "Update aborted: release does not include a SHA-256 checksum."
+                )
+                return
             with requests.get(url, stream=True, timeout=30) as resp:
                 resp.raise_for_status()
                 total = int(resp.headers.get("content-length", 0))
@@ -135,12 +205,17 @@ class UpdaterService(QThread):
                         buffer.write(chunk)
                         downloaded += len(chunk)
                         self.signals.download_progress.emit(downloaded, total)
-                buffer.seek(0)
-                # Determine output path next to current executable
+                payload = buffer.getvalue()
+                if not verify_sha256(payload, expected_sha):
+                    logger.error("Update SHA-256 checksum mismatch for %s", url)
+                    self.signals.error.emit(
+                        "Update aborted: SHA-256 checksum verification failed."
+                    )
+                    return
                 target = self._determine_target_path()
                 self._target_path = target
                 with open(target, "wb") as fh:
-                    fh.write(buffer.read())
+                    fh.write(payload)
                 self.signals.download_finished.emit(target)
         except Exception as exc:  # pragma: no cover - network
             logger.exception("Update download failed")

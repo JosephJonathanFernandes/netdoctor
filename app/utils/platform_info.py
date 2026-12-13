@@ -7,14 +7,15 @@ readable.
 
 from __future__ import annotations
 
+import os
 import platform
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import time
 import winreg
-import os
 from typing import Optional
 
 import psutil
@@ -55,6 +56,80 @@ def run_command_output(command: list[str], timeout: float = 10.0) -> str | None:
     return result.stdout
 
 
+def measure_tcp_latency(
+    host: str,
+    port: int = 443,
+    count: int = 4,
+    timeout: float = 3.0,
+) -> dict:
+    """Measure TCP handshake RTT and jitter (100% locale-independent)."""
+    times: list[float] = []
+    sent = max(1, count)
+    last_err: str | None = None
+    for _ in range(sent):
+        t0 = time.perf_counter()
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                elapsed = (time.perf_counter() - t0) * 1000.0
+                times.append(elapsed)
+        except OSError as exc:
+            last_err = str(exc)
+
+    received = len(times)
+    loss_pct = ((sent - received) / sent) * 100.0
+    avg_ms = (sum(times) / received) if times else None
+    jitter_ms: float | None = None
+    if len(times) > 1 and avg_ms is not None:
+        variance = sum((t - avg_ms) ** 2 for t in times) / (len(times) - 1)
+        jitter_ms = variance ** 0.5
+    elif len(times) == 1:
+        jitter_ms = 0.0
+
+    return {
+        "success": received > 0,
+        "packets_sent": sent,
+        "packets_received": received,
+        "packet_loss_percent": loss_pct,
+        "min_ms": min(times) if times else None,
+        "avg_ms": avg_ms,
+        "max_ms": max(times) if times else None,
+        "jitter_ms": jitter_ms,
+        "error": None if received > 0 else (last_err or f"TCP {host}:{port} unreachable"),
+    }
+
+
+def measure_dns_resolve_time(host: str, timeout: float = 3.0) -> dict:
+    """Resolve ``host`` via socket.getaddrinfo and measure resolution RTT (locale-independent)."""
+    prev_timeout = socket.getdefaulttimeout()
+    t0 = time.perf_counter()
+    try:
+        socket.setdefaulttimeout(timeout)
+        infos = socket.getaddrinfo(host, None)
+        elapsed = (time.perf_counter() - t0) * 1000.0
+        seen: set[str] = set()
+        unique: list[str] = []
+        for info in infos:
+            ip = str(info[4][0])
+            if ip not in seen:
+                seen.add(ip)
+                unique.append(ip)
+        return {
+            "success": len(unique) > 0,
+            "addresses": unique,
+            "latency_ms": elapsed,
+            "error": None if unique else f"No addresses returned for {host}",
+        }
+    except OSError as exc:
+        return {
+            "success": False,
+            "addresses": [],
+            "latency_ms": None,
+            "error": str(exc),
+        }
+    finally:
+        socket.setdefaulttimeout(prev_timeout)
+
+
 def ping_host(
     host: str,
     count: int = 4,
@@ -62,8 +137,8 @@ def ping_host(
 ) -> dict:
     """Ping a host and return a defensive parse of the result.
 
-    Returns keys: success, packets_sent, packets_received,
-    packet_loss_percent, min_ms, avg_ms, max_ms, jitter_ms, raw, error.
+    Supports English and non-English Windows ping output (uses universal ``TTL=``
+    tokens and comma/dot decimal latencies).
     """
     result: dict = {
         "success": False,
@@ -108,13 +183,19 @@ def ping_host(
 
     for line in raw.splitlines():
         line = line.strip()
-        if "Reply from" in line:
+        if "Reply from" in line or re.search(r"\bTTL=\d+", line, re.IGNORECASE):
             received += 1
             sent += 1
-            match = re.search(r"time[=<](\d+(?:\.\d+)?) ?ms", line, re.IGNORECASE)
+            match = re.search(r"[=<]\s*(\d+(?:[.,]\d+)?)\s*ms", line, re.IGNORECASE)
             if match:
-                times.append(float(match.group(1)))
-        elif "Request timed out" in line or "Destination host unreachable" in line:
+                times.append(float(match.group(1).replace(",", ".")))
+        elif (
+            "Request timed out" in line
+            or "Destination host unreachable" in line
+            or "Tiempo de espera" in line
+            or "Zeitüberschreitung" in line
+            or "Délai d'attente" in line
+        ):
             sent += 1
         summary = re.search(r"Sent = (\d+), Received = (\d+), Lost = (\d+)", line, re.IGNORECASE)
         if summary:
@@ -392,14 +473,29 @@ def get_wifi_info() -> dict:
 
 
 def resolve_host(host: str, timeout: float = 10.0) -> dict:
-    """Attempt DNS resolution of a host using nslookup on Windows."""
-    result: dict = {"success": False, "addresses": [], "error": None, "raw": ""}
+    """Resolve DNS using locale-independent socket.getaddrinfo, falling back to nslookup."""
+    direct = measure_dns_resolve_time(host, timeout=min(timeout, 4.0))
+    if direct["success"]:
+        return {
+            "success": True,
+            "addresses": direct["addresses"],
+            "latency_ms": direct["latency_ms"],
+            "error": None,
+            "raw": "",
+        }
+
+    result: dict = {
+        "success": False,
+        "addresses": [],
+        "latency_ms": direct.get("latency_ms"),
+        "error": direct.get("error"),
+        "raw": "",
+    }
     if not is_windows():
-        result["error"] = "nslookup resolution is implemented for Windows"
+        result["error"] = direct.get("error") or "nslookup fallback is Windows-only"
         return result
     nslookup = which("nslookup")
     if nslookup is None:
-        result["error"] = "nslookup.exe not found on PATH"
         return result
     try:
         proc = run_command([nslookup, host], timeout=timeout)
@@ -422,6 +518,8 @@ def resolve_host(host: str, timeout: float = 10.0) -> dict:
                 unique.append(addr)
         result["addresses"] = unique
         result["success"] = len(unique) > 0
+        if result["success"]:
+            result["error"] = None
     else:
         result["error"] = f"nslookup failed (exit code {proc.returncode})"
     return result

@@ -1,281 +1,131 @@
 # NetDoctor
 
-Professional Windows desktop application for one-click internet speed testing and network health monitoring.
+**Layered Windows network diagnostics ("why is my internet slow?") paired with local throughput monitoring and speed testing.**
 
+[![CI](https://github.com/JosephJonathanFernandes/netdoctor/actions/workflows/ci.yml/badge.svg)](https://github.com/JosephJonathanFernandes/netdoctor/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/JosephJonathanFernandes/netdoctor)](https://github.com/JosephJonathanFernandes/netdoctor/releases)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/GUI-PySide6-green.svg)](https://www.qt.io/)
-[![SQLite](https://img.shields.io/badge/DB-SQLite-blue.svg)](https://www.sqlite.org/)
 [![MIT License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-pytest-yellow.svg)](tests/)
-[![Windows](https://img.shields.io/badge/Windows-10%2F11-lightgrey.svg)](https://www.microsoft.com/windows)
-[![i18n](https://img.shields.io/badge/i18n-EN%2FES%2FFR%2FDE-blue.svg)](app/translations/)
 
-## Overview
+## Why Diagnosis First?
 
-**NetDoctor** makes testing your internet speed effortless. Open the app, click one button, and get real download/upload/latency results — no need to search Google for a speed test again.
+Most speed-test tools only give you download and upload numbers without explaining *where* a slowdown happens. NetDoctor checks four layers in sequence so you can see whether the bottleneck is your wireless link, router, DNS resolver, or upstream ISP:
 
-Built as a genuine desktop product (not a web page in a window), NetDoctor combines a polished dark-themed PySide6 interface with real network measurements, SQLite persistence, live monitoring, diagnostics, and an explainable internet health score.
+1. **Wi-Fi / Local Link** — adapter link state and signal quality (`netsh` on Windows, with Location Services warning if blocked)
+2. **Default Gateway** — router discovery (dual-stack IPv4 `ipconfig` / `route print`) and local gateway ICMP RTT
+3. **DNS Resolution** — locale-independent `socket.getaddrinfo` lookup timing
+4. **Upstream Internet** — locale-independent TCP/443 handshake RTT & jitter toward `1.1.1.1` (with ICMP traceroute & Path MTU checks in Diagnostics)
 
-## Key Features
+---
 
-| Feature | Description |
-|---------|-------------|
-| **One-Click Speed Test** | Real download, upload, and latency via speedtest-cli (speedtest.net) with progressive results and cancellation |
-| **Dashboard** | Connection status, last speeds, latency/jitter, session uptime, health score (0–100), smart recommendations |
-| **Network Monitor** | Real-time interface traffic with live graph, configurable sampling interval |
-| **Test History** | Sortable table, date filtering, historical graphs, averages/min/max, CSV & JSON export |
-| **Diagnostics** | Reachability, default gateway, DNS, traceroute, port check, Wi-Fi info — plain-language findings |
-| **Health Score** | Explainable 0–100 score with documented rules and trend analysis |
-| **Smart Recommendations** | Evidence-tagged, rule-based suggestions prioritized by severity |
-| **Alerts** | Threshold-based desktop notifications for latency, jitter, and packet loss |
-| **Settings** | Dark/light theme, high contrast, monitoring interval, notifications, minimize-to-tray, start-on-boot, language selection |
-| **Desktop Integration** | System tray, notifications, minimize-to-tray, clean shutdown, keyboard shortcuts |
-| **Internationalization** | English, Spanish, French, German — translatable via Qt .ts/.qm files |
-| **Accessibility** | High contrast mode, keyboard navigation (Ctrl+R/D/H/1/Q), screen reader support |
-| **Auto-Updater** | Checks GitHub releases for new versions, downloads and stages updates |
-| **Automatic Testing** | Scheduled background speed tests at configurable intervals |
-| **Backup & Restore** | SQLite database backup and restore with verification |
-| **CLI** | Headless `netdoctor` command for automation (run-test, history, export, stats, check, update, version) |
-| **Reports** | Professional HTML and PDF reports from test history |
+## Screenshots & Demo
+
+### Speed Test & Bufferbloat Demo
+![NetDoctor Speed Test Demo](docs/media/speed-test-demo.gif)
+
+### Layered Diagnosis Dashboard & Health Checks
+| Dashboard ("Why Is My Internet Slow?") | Layered Diagnostics & Findings |
+|---|---|
+| ![Dashboard Layered Diagnosis](docs/media/dashboard-diagnosis.png) | ![Diagnostics Layered View](docs/media/diagnostics-layered.png) |
+
+### Live Network Monitor
+![Network Monitor](docs/media/monitor-hud.png)
+
+---
+
+## Download & Verify (Windows 10 / 11)
+
+Grab the latest standalone `NetDoctor.exe` or portable archive from **[GitHub Releases](https://github.com/JosephJonathanFernandes/netdoctor/releases)**.
+
+> [!WARNING]
+> **Unsigned Executable Notice:** Pre-built `NetDoctor.exe` binaries are **unsigned** PyInstaller onefile builds. Windows SmartScreen or antivirus scanners may show a warning until verified or built from source.
+
+Every official release includes `SHA256SUMS.txt`. Verify your download in PowerShell before running:
+
+```powershell
+Get-FileHash .\NetDoctor.exe -Algorithm SHA256
+# Compare output against SHA256SUMS.txt from the same GitHub Release
+```
+
+---
+
+## Verified Capabilities
+
+- **4-Layer Fault Localization:** Pinpoints Wi-Fi signal vs. gateway reachability vs. DNS lookup speed vs. upstream internet latency in plain language (`app/services/diagnostics.py`).
+- **Diagnostics Suite:** Reachability, default gateway ping, DNS resolution, latency/jitter/packet loss, `tracert` hop parser, TCP port 443 check, VPN/proxy & IPv6 dual-stack check, Path MTU probe, DNS Benchmark (UDP RFC 1035), and LAN device scan / Wake-on-LAN (`app/services/`).
+- **Speed Test & Bufferbloat Grade:** Download, upload, idle latency, loaded latency (`download_latency_ms` / `upload_latency_ms`), and `A+`–`F` Bufferbloat grade using `speedtest-cli` (Apache-2.0, relies on Speedtest.net endpoints).
+- **Network Monitor:** Real-time per-interface throughput (`psutil`) and latency chart, active socket/process table (`psutil.net_connections`), and always-on-top Mini Speed HUD (`Ctrl+M`).
+- **Local History, Backup & Reports:** SQLite history (`%LOCALAPPDATA%\NetDoctor\netdoctor.db`), CSV/JSON export, HTML/PDF report generation (`fpdf2`), and SQLite backup/restore.
+- **Desktop Integration & Headless CLI:** PySide6 system tray (`QSystemTrayIcon.showMessage`) alerts, `Ctrl+K` Command Palette, dark/light/high-contrast themes, and CLI subcommands (`python -m app.cli --help`).
+- **SHA-256 Verified Auto-Updater:** `UpdaterService` refuses to stage updates unless the release provides a matching SHA-256 digest in `SHA256SUMS.txt` or release notes.
+
+## Experimental / Setup-Dependent Features
+
+- **Wi-Fi Channel Analyzer (`netsh wlan`):** Requires Windows Location Services enabled on Windows 11 24H2+ and relies on English `netsh` labels (`SSID`, `Signal`, `Channel`, `Radio type`).
+- **Machine-Translated Locales (`es`, `fr`, `de`):** Qt translation files in `app/translations/` are machine-translated and have not been reviewed by native speakers.
+- **Scheduled Background Speed Tests:** Configurable interval runner exists (`app/services/scheduler.py`), not yet long-term soak-tested across sleep/wake cycles.
+- **Accessibility:** Keyboard shortcuts (`Ctrl+1`–`6`, `Ctrl+R`, `Ctrl+D`, `Ctrl+H`, `Ctrl+K`, `Ctrl+M`, `Ctrl+Q`) and accessible widget names are implemented, **not yet tested with screen readers** such as NVDA or JAWS.
+- **Authenticode Code-Signing & Setup Installer:** `installer/netdoctor.iss` compiles a `.exe` installer via [Inno Setup](https://jrsoftware.org/isinfo.php) (not an `.msi`), and `scripts/code-sign.ps1` requires you to supply your own `.pfx` certificate.
+
+---
+
+## Quick Start (From Source)
+
+```powershell
+git clone https://github.com/JosephJonathanFernandes/netdoctor.git
+cd netdoctor
+python -m pip install -r requirements.txt
+python main.py
+```
+
+Or double-click `run.bat` on Windows.
+
+### Headless CLI
+
+```powershell
+python -m app.cli check
+python -m app.cli dns-benchmark
+python -m app.cli lan --quick
+python -m app.cli run-test --save
+python -m app.cli history
+python -m app.cli stats
+python -m app.cli export report.csv --format csv
+python -m app.cli update
+```
+
+### Build Standalone EXE & Inno Setup Installer
+
+```powershell
+# Standalone single-file executable -> dist\NetDoctor.exe
+python -m PyInstaller --noconfirm --clean NetDoctor.spec
+
+# Optional Windows Setup (.exe) via Inno Setup 6+ -> installer\output\NetDoctor-Setup-2.1.0.exe
+iscc installer/netdoctor.iss
+```
 
 ## Technology Stack
 
 - **Language:** Python 3.11+
-- **GUI:** PySide6
-- **Database:** SQLite (stdlib)
-- **Charts:** Matplotlib
-- **System Monitoring:** psutil
-- **Speed Testing:** speedtest-cli
-- **Internationalization:** Qt .ts/.qm translation files
-- **Testing:** pytest + pytest-qt
-- **Notifications:** win10toast
-- **Packaging:** PyInstaller + Inno Setup (MSI)
-
-No cloud backend, API key, or user account is required for core features. All data stays on your computer.
-
-## Repository Structure
-
-```
-netdoctor/
-├── main.py                 # Application entry point
-├── run.bat                 # Windows launch script
-├── requirements.txt        # Python dependencies
-├── LICENSE                 # MIT License
-├── README.md               # This file
-├── CONTRIBUTING.md         # Contribution guidelines
-├── CODE_OF_CONDUCT.md      # Community code of conduct
-├── SECURITY.md             # Security policy
-├── PLAN.md                 # Implementation plan
-├── ARCHITECTURE.md         # Architecture & design documentation
-├── pyproject.toml          # Project configuration
-├── .pre-commit-config.yaml # Pre-commit hooks
-├── NetDoctor.spec          # PyInstaller spec
-├── installer/
-│   └── netdoctor.iss       # Inno Setup installer script
-├── scripts/
-│   ├── code-sign.ps1       # Authenticode code signing script
-│   └── profile_performance.py  # Memory/CPU profiling
-├── app/
-│   ├── __init__.py
-│   ├── __main__.py         # python -m netdoctor entry point
-│   ├── cli.py              # Headless CLI
-│   ├── config.py           # Constants and paths
-│   ├── exceptions.py       # Custom exception hierarchy
-│   ├── database/
-│   │   ├── __init__.py
-│   │   ├── db.py           # SQLite connection & schema migrations
-│   │   └── repository.py   # Data access + CSV/JSON export
-│   ├── services/
-│   │   ├── __init__.py
-│   │   ├── speed_test.py   # Speed-test orchestration
-│   │   ├── diagnostics.py  # Network diagnostic checks
-│   │   ├── health_score.py # 0–100 health score with trends
-│   │   ├── recommendations # Rule-based suggestions
-│   │   ├── notifications   # Desktop toast notifications
-│   │   ├── report_export   # HTML/PDF report generation
-│   │   ├── scheduler       # Automatic background speed tests
-│   │   ├── backup          # Database backup & restore
-│   │   └── updater         # GitHub release auto-updater
-│   ├── ui/
-│   │   ├── __init__.py
-│   │   ├── main_window.py  # Shell: sidebar, pages, tray, notifications
-│   │   ├── dashboard.py
-│   │   ├── speed_test_page.py
-│   │   ├── monitor_page.py
-│   │   ├── history_page.py
-│   │   ├── diagnostics_page.py
-│   │   ├── settings_page.py
-│   │   ├── theme.py        # Glassmorphism QSS dark/light/high-contrast theme
-│   │   ├── chart.py        # Matplotlib canvas widget
-│   │   └── widgets.py      # Shared stat tiles
-│   ├── utils/
-│   │   ├── __init__.py
-│   │   ├── formatting.py   # Unit formatting helpers
-│   │   ├── platform_info.py# Windows ping/ipconfig/netsh/nslookup/tracert
-│   │   ├── settings.py     # Pydantic QSettings wrapper
-│   │   └── logging.py      # Structured logging with rotation
-│   ├── translations/
-│   │   ├── netdoctor_es.ts/.qm   # Spanish translation
-│   │   ├── netdoctor_fr.ts/.qm   # French translation
-│   │   └── netdoctor_de.ts/.qm   # German translation
-│   └── workers/
-│       ├── __init__.py
-│       ├── speed_test_worker.py
-│       └── monitoring_worker.py
-├── docs/
-│   └── REMAINING_POLISH.md   # Remaining polish plan
-└── tests/
-    ├── __init__.py
-    ├── test_database.py
-    ├── test_exceptions.py
-    ├── test_formatting.py
-    ├── test_gui.py
-    ├── test_health_score.py
-    ├── test_integration.py
-    ├── test_logging.py
-    ├── test_platform_info.py
-    ├── test_recommendations.py
-    └── test_speed_test.py
-```
-
-## Installation & Usage
-
-### Prerequisites
-
-- Windows 10 or Windows 11
-- Python 3.11+ (with "Add Python to PATH" checked during install)
-
-### Run from Source
-
-```bash
-# Clone the repository
-git clone https://github.com/JosephJonathanFernandes/netdoctor.git
-cd netdoctor
-
-# Install dependencies
-python -m pip install -r requirements.txt
-
-# Launch the application
-python main.py
-```
-
-### Windows Launch Script
-
-Double-click `run.bat`. It installs dependencies and launches NetDoctor.
-
-### Build Standalone Executable
-
-```bash
-python -m pip install pyinstaller
-python -m PyInstaller --noconsole --onefile --name NetDoctor main.py
-```
-
-The output is in `dist/NetDoctor.exe`.
-
-### MSI Installer
-
-For distribution, an Inno Setup installer script is provided at `installer/netdoctor.iss`. Install [Inno Setup](https://jrsoftware.org/isinfo.php) and run:
-
-```bash
-iscc installer/netdoctor.iss
-```
-
-This produces `installer/output/NetDoctor-Setup-2.0.0.exe`.
-
-### Code Signing
-
-To sign the executable for Windows SmartTrust:
-
-```powershell
-.\scripts\code-sign.ps1 -File "dist\NetDoctor.exe" -CertificatePath "cert.pfx" -CertificatePassword "your-password"
-```
-
-## Internationalization (i18n)
-
-NetDoctor supports multiple languages via Qt translation files:
-
-| Language | Code | File |
-|----------|------|------|
-| English | `en` | Source (no translation needed) |
-| Spanish | `es` | `app/translations/netdoctor_es.qm` |
-| French | `fr` | `app/translations/netdoctor_fr.qm` |
-| German | `de` | `app/translations/netdoctor_de.qm` |
-
-Change the language in **Settings → Appearance → Language**. To add a new language:
-
-1. Copy `app/translations/netdoctor_es.ts` to `netdoctor_<code>.ts`
-2. Translate the strings
-3. Compile: `pyside6-lrelease netdoctor_<code>.ts -qm netdoctor_<code>.qm`
-4. Add the locale to `SUPPORTED_LOCALES` in `app/config.py`
-
-## Accessibility
-
-- **High contrast mode:** Enable in **Settings → Appearance → High contrast mode**
-- **Keyboard shortcuts:**
-  - `Ctrl+R` — Run Speed Test
-  - `Ctrl+D` — Run Diagnostics
-  - `Ctrl+H` — Show History
-  - `Ctrl+1` — Show Dashboard
-  - `Ctrl+Q` — Quit
-- **Screen reader:** All buttons have accessible names and descriptions
-
-## Command Line Interface (CLI)
-
-NetDoctor includes a headless CLI for automation:
-
-```bash
-python -m app.cli version          # Show version
-python -m app.cli check            # Check internet connectivity
-python -m app.cli run-test         # Run a single speed test
-python -m app.cli run-test --save  # Run and save to database
-python -m app.cli history          # Show recent test history
-python -m app.cli export report.csv --format csv  # Export to CSV
-python -m app.cli stats            # Show aggregate statistics
-python -m app.cli update           # Check for updates
-```
-
-Install as a console script: `python -m pip install -e .` then run `netdoctor <command>`.
-
-## Performance Profiling
-
-Profile memory and CPU usage:
-
-```bash
-python scripts/profile_performance.py --duration 60 --type both
-```
-
-Reports are saved as JSON files for analysis.
+- **GUI & Notifications:** PySide6 (`QSystemTrayIcon`, Qt QSS themes)
+- **Storage:** SQLite (Python stdlib, schema v2)
+- **Charts & Reports:** Matplotlib, `fpdf2`
+- **Network & System Metrics:** `psutil`, `socket`, `speedtest-cli` (Apache-2.0), `requests`
+- **Validation & Packaging:** Pydantic v2, PyInstaller, `pytest` + `pytest-qt`
 
 ## Running Tests
 
-All tests mock external network operations, so no internet connection is required:
+Tests run headlessly with mocked network calls (`QT_QPA_PLATFORM=offscreen` in CI):
 
-```bash
-python -m pytest tests/
+```powershell
+python -m pytest tests/ -v
 ```
 
 ## Data & Privacy
 
-- All data stays on your computer
-- Speed tests contact speedtest.net directly; diagnostic pings use public hosts (e.g. 1.1.1.1)
-- Results stored in local SQLite at `%LOCALAPPDATA%\NetDoctor\netdoctor.db`
-- No telemetry, no accounts, no cloud backend
-
-## Important Design Notes
-
-- **Interface counters ≠ internet throughput.** The Network Monitor labels psutil counters as interface traffic (local + internet), distinct from verified speed-test measurements.
-- **Packet loss / jitter are ICMP estimates** toward 1.1.1.1, labelled as estimates — not speedtest-verified measurements.
-- **No automatic ISP blame.** Diagnostics present confirmed observations and possible causes only.
-- **No per-process monitoring.** The app does not claim to identify individual bandwidth-hogging processes.
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on how to contribute to NetDoctor.
+- All history, backups, and settings remain local on your machine (`%LOCALAPPDATA%\NetDoctor\`).
+- Speed tests contact Speedtest.net mirrors directly; diagnostics query `1.1.1.1`, `8.8.8.8`, `one.one.one.one`, and optional public IP lookup (`ipinfo.io`).
 
 ## License
 
-NetDoctor is licensed under the [MIT License](LICENSE).
-
----
-
-Built with ❤️ for Windows users who just want to know their internet speed — without Googling it.
+Licensed under the [MIT License](LICENSE). `speedtest-cli` is licensed separately under Apache-2.0.

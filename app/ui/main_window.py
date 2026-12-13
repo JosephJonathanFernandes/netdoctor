@@ -242,6 +242,8 @@ class MainWindow(QMainWindow):
     def _build_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
             logger.warning("System tray not available on this system")
+            self._notification_service = NotificationService(None)
+            self._notification_service.set_enabled(self._settings.notifications_enabled)
             return
         self._tray = QSystemTrayIcon(self._create_app_icon(), self)
         self._tray.setToolTip(APP_NAME)
@@ -683,6 +685,7 @@ class MainWindow(QMainWindow):
             self._updater_service.wait(3000)
         for page_key, attr in [
             ("dashboard", "_ctx_worker"),
+            ("dashboard", "_diag_worker"),
             ("speed_test", "_server_worker"),
             ("monitor", "_apps_worker"),
             ("monitor", "_lan_worker"),

@@ -313,6 +313,8 @@ class StatusPill(QLabel):
             "border-radius: 10px; padding: 3px 10px; "
             "font-size: 11px; font-weight: 600;"
         )
+        self.adjustSize()
+        self.updateGeometry()
 
     def apply_theme(self, dark: bool, high_contrast: bool = False) -> None:
         self.set_status(self.text(), self._variant, dark=dark, high_contrast=high_contrast)

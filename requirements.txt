@@ -10,5 +10,4 @@ requests>=2.31.0
 pytest>=7.0.0
 pytest-qt>=4.2.0
 pytest-cov>=4.0.0
-win10toast>=0.9
 pyinstaller>=6.0.0

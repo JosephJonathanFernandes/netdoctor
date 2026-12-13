@@ -70,7 +70,10 @@ class DashboardPage(QWidget):
         self._build_ui()
         self.refresh()
         self._refresh_network_context()
-        QTimer.singleShot(400, self._refresh_layered_diagnosis)
+        self._diag_timer = QTimer(self)
+        self._diag_timer.setSingleShot(True)
+        self._diag_timer.timeout.connect(self._refresh_layered_diagnosis)
+        self._diag_timer.start(400)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)

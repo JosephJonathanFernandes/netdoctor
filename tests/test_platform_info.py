@@ -9,6 +9,7 @@ from app.utils.platform_info import (
     measure_dns_resolve_time,
     measure_tcp_latency,
     parse_default_gateway_ipconfig,
+    parse_default_gateway_netroute_json,
     parse_default_gateway_route,
     parse_tracert_output,
     ping_host,
@@ -214,3 +215,21 @@ class TestGatewayAndTracerouteAndWifi:
         assert info["available"] is False
         assert info["location_permission_required"] is True
         assert "Location" in info["error"]
+
+    def test_parse_tracert_output_localized_timeouts(self):
+        sample = (
+            "  1     4 ms     2 ms     2 ms  10.0.0.1 \r\n"
+            "  2     *        *        *     Tiempo de espera agotado para esta solicitud.\r\n"
+            "  3     *        *        *     Zeitüberschreitung der Anforderung.\r\n"
+        )
+        hops = parse_tracert_output(sample)
+        assert len(hops) == 3
+        assert hops[0]["ip"] == "10.0.0.1"
+        assert hops[1] == {"hop": 2, "rtt_ms": [], "host": None, "ip": None}
+        assert hops[2] == {"hop": 3, "rtt_ms": [], "host": None, "ip": None}
+
+    def test_parse_default_gateway_netroute_json(self):
+        assert parse_default_gateway_netroute_json('{"NextHop":"172.31.143.120"}') == "172.31.143.120"
+        assert parse_default_gateway_netroute_json('[{"NextHop":"10.0.0.1"}]') == "10.0.0.1"
+        assert parse_default_gateway_netroute_json('{"NextHop":"0.0.0.0"}') is None
+        assert parse_default_gateway_netroute_json("not-json") is None

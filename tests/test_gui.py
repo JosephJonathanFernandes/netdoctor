@@ -25,6 +25,7 @@ def test_main_window_creation(app, qtbot):
     if QSystemTrayIcon.isSystemTrayAvailable():
         assert window._tray is not None
     assert window._notification_service is not None
+    window._shutdown()
     window.close()
 
 
@@ -42,6 +43,7 @@ def test_navigate_between_pages(app, qtbot):
     window._show_history()
     assert window._stack.currentWidget() is window._pages["history"]
 
+    window._shutdown()
     window.close()
 
 
@@ -52,6 +54,7 @@ def test_dashboard_refresh(app, qtbot):
 
     dashboard = window._pages["dashboard"]
     dashboard.refresh()  # should not raise with empty DB
+    window._shutdown()
     window.close()
 
 
@@ -69,6 +72,7 @@ def test_settings_theme_toggle(app, qtbot):
     settings._apply_theme()
     assert window._dark is True
 
+    window._shutdown()
     window.close()
 
 
@@ -82,6 +86,7 @@ def test_sidebar_buttons_switch_pages(app, qtbot):
         assert window._stack.currentWidget() is window._pages[key], f"sidebar click failed for {key}"
         assert btn.isChecked() is True
 
+    window._shutdown()
     window.close()
 
 
@@ -128,6 +133,7 @@ def test_new_tabs_and_controls_present(app, qtbot):
     assert settings.isp_dl_spin.value() >= 0.0
     assert settings.isp_ul_spin.value() >= 0.0
 
+    window._shutdown()
     window.close()
 
 
@@ -166,4 +172,5 @@ def test_mini_hud_and_monitor_wol_controls(app, qtbot):
     assert mon.btn_wol is not None
     assert mon.btn_copy_lan_ip is not None
     assert window._mini_hud is not None
+    window._shutdown()
     window.close()

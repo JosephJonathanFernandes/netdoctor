@@ -680,9 +680,17 @@ class MainWindow(QMainWindow):
             if worker is not None and worker.isRunning():
                 worker.wait(2000)
         self.stop_scheduler()
+        dash_page = self._pages.get("dashboard")
+        if dash_page is not None:
+            for timer_attr in ("_diag_timer", "_uptime_timer"):
+                tmr = getattr(dash_page, timer_attr, None)
+                if tmr is not None:
+                    tmr.stop()
         if self._updater_service is not None and self._updater_service.isRunning():
             self._updater_service.quit()
-            self._updater_service.wait(3000)
+            if not self._updater_service.wait(4500):
+                self._updater_service.terminate()
+                self._updater_service.wait(1000)
         for page_key, attr in [
             ("dashboard", "_ctx_worker"),
             ("dashboard", "_diag_worker"),
@@ -699,7 +707,9 @@ class MainWindow(QMainWindow):
             worker = getattr(page, attr, None) if page is not None else None
             if worker is not None and worker.isRunning():
                 worker.quit()
-                worker.wait(2000)
+                if not worker.wait(4500):
+                    worker.terminate()
+                    worker.wait(1000)
 
     def closeEvent(self, event) -> None:
         if self._closing:

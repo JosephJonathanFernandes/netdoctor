@@ -266,7 +266,7 @@ def parse_tracert_output(raw: str) -> list[dict]:
         target = (pm.group(4) or "").strip()
         host_name: str | None = None
         ip: str | None = None
-        if target and "request timed out" not in target.lower():
+        if rtts and target:
             ip_match = re.search(r"\[([0-9a-fA-F:.]+)\]", target)
             if ip_match:
                 ip = ip_match.group(1)
@@ -391,20 +391,61 @@ def parse_default_gateway_route(output: str) -> str | None:
     return candidates[0][1]
 
 
+def parse_default_gateway_netroute_json(output: str) -> str | None:
+    """Extract the default IPv4 gateway from PowerShell ``Get-NetRoute | ConvertTo-Json`` output."""
+    import json
+
+    raw = (output or "").strip()
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if isinstance(data, list):
+        data = data[0] if data else None
+    if not isinstance(data, dict):
+        return None
+    hop = str(data.get("NextHop") or "").strip()
+    m = _IPV4_RE.fullmatch(hop)
+    if not m or hop == "0.0.0.0":
+        return None
+    return hop
+
+
 def get_default_gateway() -> str | None:
-    """Return the IPv4 default gateway address on Windows via ipconfig or route."""
+    """Return the IPv4 default gateway using locale-independent methods first."""
     if not is_windows():
         return None
-    ipconfig = which("ipconfig")
-    if ipconfig is not None:
-        output = run_command_output([ipconfig], timeout=10.0)
-        gw = parse_default_gateway_ipconfig(output or "")
-        if gw:
-            return gw
+
     route = which("route")
     if route is not None:
         route_out = run_command_output([route, "print", "0.0.0.0"], timeout=10.0)
         gw = parse_default_gateway_route(route_out or "")
+        if gw:
+            return gw
+
+    ps_exe = which("powershell") or which("pwsh")
+    if ps_exe is not None:
+        ps_out = run_command_output(
+            [
+                ps_exe,
+                "-NoProfile",
+                "-Command",
+                "Get-NetRoute -DestinationPrefix '0.0.0.0/0' | "
+                "Sort-Object RouteMetric,InterfaceMetric | "
+                "Select-Object -First 1 -Property NextHop | ConvertTo-Json -Compress",
+            ],
+            timeout=10.0,
+        )
+        gw = parse_default_gateway_netroute_json(ps_out or "")
+        if gw:
+            return gw
+
+    ipconfig = which("ipconfig")
+    if ipconfig is not None:
+        output = run_command_output([ipconfig], timeout=10.0)
+        gw = parse_default_gateway_ipconfig(output or "")
         if gw:
             return gw
     return None

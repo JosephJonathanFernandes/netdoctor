@@ -19,17 +19,19 @@ Most speed-test tools only give you download and upload numbers without explaini
 
 ---
 
-## Screenshots & Demo
+## Screenshots & Demo (Sample Data)
 
-### Speed Test & Bufferbloat Demo
+> All screenshots and the animated demo below were captured using representative sample telemetry data in an isolated test profile.
+
+### Speed Test & Bufferbloat Demo (sample data)
 ![NetDoctor Speed Test Demo](docs/media/speed-test-demo.gif)
 
-### Layered Diagnosis Dashboard & Health Checks
-| Dashboard ("Why Is My Internet Slow?") | Layered Diagnostics & Findings |
+### Layered Diagnosis Dashboard & Health Checks (sample data)
+| Dashboard — Layered Diagnosis (sample data) | Diagnostics — Layered Findings (sample data) |
 |---|---|
 | ![Dashboard Layered Diagnosis](docs/media/dashboard-diagnosis.png) | ![Diagnostics Layered View](docs/media/diagnostics-layered.png) |
 
-### Live Network Monitor
+### Live Network Monitor (sample data)
 ![Network Monitor](docs/media/monitor-hud.png)
 
 ---
@@ -54,7 +56,7 @@ Get-FileHash .\NetDoctor.exe -Algorithm SHA256
 
 - **4-Layer Fault Localization:** Pinpoints Wi-Fi signal vs. gateway reachability vs. DNS lookup speed vs. upstream internet latency in plain language (`app/services/diagnostics.py`).
 - **Diagnostics Suite:** Reachability, default gateway ping, DNS resolution, latency/jitter/packet loss, `tracert` hop parser, TCP port 443 check, VPN/proxy & IPv6 dual-stack check, Path MTU probe, DNS Benchmark (UDP RFC 1035), and LAN device scan / Wake-on-LAN (`app/services/`).
-- **Speed Test & Bufferbloat Grade:** Download, upload, idle latency, loaded latency (`download_latency_ms` / `upload_latency_ms`), and `A+`–`F` Bufferbloat grade using `speedtest-cli` (Apache-2.0, relies on Speedtest.net endpoints).
+- **Speed Test & Bufferbloat Grade:** Download, upload, idle latency, loaded latency (`download_latency_ms` / `upload_latency_ms`), and `A+`–`F` Bufferbloat grade using `speedtest-cli` (Apache-2.0 licensed package; Speedtest.net's service Terms of Service apply separately if distributed widely).
 - **Network Monitor:** Real-time per-interface throughput (`psutil`) and latency chart, active socket/process table (`psutil.net_connections`), and always-on-top Mini Speed HUD (`Ctrl+M`).
 - **Local History, Backup & Reports:** SQLite history (`%LOCALAPPDATA%\NetDoctor\netdoctor.db`), CSV/JSON export, HTML/PDF report generation (`fpdf2`), and SQLite backup/restore.
 - **Desktop Integration & Headless CLI:** PySide6 system tray (`QSystemTrayIcon.showMessage`) alerts, `Ctrl+K` Command Palette, dark/light/high-contrast themes, and CLI subcommands (`python -m app.cli --help`).
@@ -128,4 +130,4 @@ python -m pytest tests/ -v
 
 ## License
 
-Licensed under the [MIT License](LICENSE). `speedtest-cli` is licensed separately under Apache-2.0.
+Licensed under the [MIT License](LICENSE). `speedtest-cli` is licensed separately under Apache-2.0; if you redistribute binaries broadly, also review Speedtest.net's own service Terms of Service.

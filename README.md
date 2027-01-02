@@ -128,6 +128,13 @@ python -m pytest tests/ -v
 - All history, backups, and settings remain local on your machine (`%LOCALAPPDATA%\NetDoctor\`).
 - Speed tests contact Speedtest.net mirrors directly; diagnostics query `1.1.1.1`, `8.8.8.8`, `one.one.one.one`, and optional public IP lookup (`ipinfo.io`).
 
+## Documentation & Contributing
+
+- [Architecture Overview](ARCHITECTURE.md) — module boundaries, threading model, and data flow
+- [Changelog](CHANGELOG.md) — release history and notable changes
+- [Contributing Guide](CONTRIBUTING.md) — development setup, code style, and PR workflow
+- [Security Policy](SECURITY.md) — vulnerability reporting
+
 ## License
 
 Licensed under the [MIT License](LICENSE). `speedtest-cli` is licensed separately under Apache-2.0; if you redistribute binaries broadly, also review Speedtest.net's own service Terms of Service.
